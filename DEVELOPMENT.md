@@ -73,6 +73,10 @@ sessions of one ansible-core release, such as
 `uv run noxfile.py -s ansible-test-sanity-2.21` (`-l` lists them), and the
 default sessions before a commit.
 
+Below a deep checkout, nox gives each session a short symbolic link as
+`TMPDIR`, because Unix socket paths are limited in length. A test of code that
+refuses symbolic links in a path resolves `TMPDIR` first.
+
 Select the `ansible-test-*` meta sessions by name. Tags select nothing:
 antsibull-nox registers them for its CI matrix generator only. `-l` also lists
 the single lanes; run one by its name, for example
