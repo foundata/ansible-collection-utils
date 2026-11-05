@@ -25,8 +25,8 @@ This utility collection has no product endpoint or Molecule scenario.
 
 ## Checks<a id="checks"></a>
 
-Run the checks from the collection's Git root. With nox installed, `nox`
-replaces `uv run noxfile.py`.
+Run the checks from the collection's Git root. With
+[nox installed](#prerequisites), `nox` replaces `uv run noxfile.py`.
 
 ```bash
 uv run noxfile.py                 # fix, then run default checks
@@ -41,11 +41,11 @@ uv run noxfile.py -s ansible-test-integration
 
 Among the default sessions:
 
-- `runtime-check` installs the built collection in isolation and keeps only
-  what ships: `meta/`, `plugins/`, `roles/` and `playbooks/`. It checks Python
-  imports, module documentation, and role loading and syntax, then runs the
-  unit tests against that installation. To check the exact archive of a
-  release:
+- `runtime-check` installs the built collection in isolation and keeps only what
+  ships: `meta/`, `plugins/`, `roles/` and `playbooks/`. It checks Python
+  imports, module documentation, and role loading and syntax, then runs the unit
+  tests against that installation. To check the exact archive of a
+  [release](#releases):
 
   ```sh
   uv run noxfile.py -s runtime-check -- --artifact /path/to/collection.tar.gz
