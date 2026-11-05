@@ -56,9 +56,14 @@ Among the default sessions:
   `nox --no-venv` and the extension missing, it warns and runs only the stock
   rules.
 - `helper-lint` checks the Python outside `plugins/` with
-  [ruff.toml](ruff.toml): `extensions/molecule/`, the roles' `files/`,
-  `tools/`, `scripts/` and `tests/runtime_check.py`. Add it to CI
-  configurations that list sessions explicitly.
+  [ruff.toml](./ruff.toml): `extensions/molecule/`, the roles' `files/`,
+  `tools/`, `scripts/` and `tests/` apart from `tests/unit/`,
+  `tests/integration/` and `tests/output/`. Add it to CI configurations that
+  list sessions explicitly.
+
+Put the collection's own pytest suites below `tests/unit/` so ansible-test
+runs them. Other Python below `tests/` is linted by `helper-lint` but is not
+run as a test suite.
 
 A plain run applies the project's own rewrites before checking:
 `ansible-lint --fix`, Python and Markdown formatting. With `CI=true` every
@@ -186,6 +191,22 @@ PYTHONPATH="${scratch}" python -m pytest tests/unit -s --import-mode=importlib
 The `-s` flag prints the measured times of the loopback transport cases. The
 `ansible-test-units` lanes remain the reference, because they cover every
 admitted ansible-core and Python pair.
+
+## Troubleshooting
+
+To recover a short-path directory left by a killed Nox invocation, find it as
+`nox.*` below `XDG_RUNTIME_DIR`, or below `/var/tmp` without one;
+`uv run noxfile.py` leaves two. Read its `owner.json` at the exact path. It
+records the path, the creator's host, PID and creation time and the directory's
+device and inode. On that host, the invocation ended if no process has the PID
+or the process holding it started after the creation time. Also confirm that
+none of your processes has the path in its environment or working directory,
+because a session's children outlive Nox. Compare the path without following
+links. It holds only `owner.json` and numbered links to temporary directories.
+Delete those entries by name, keep the link targets, and remove the directory
+with `rmdir`. Leave symlinked or replaced paths and uncertain creators for
+investigation. Nox itself removes only the unchanged directory its invocation
+created.
 
 ## Releases<a id="releases"></a>
 
