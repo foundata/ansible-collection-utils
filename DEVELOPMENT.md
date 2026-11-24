@@ -16,9 +16,9 @@ or revises them there.
 - [Prerequisites](#prerequisites)
 - [Checks](#checks)
 - [Boundaries](#boundaries)
-- [Changing a helper](#changing-a-helper)
+- [Changing a helper](#helper-changes)
 - [Consumers of an unreleased revision](#consumers)
-- [Unit test iteration](#unit-test-iteration)
+- [Unit test iteration](#test-iteration)
 - [Troubleshooting](#troubleshooting)
 - [Releases](#releases)
 
@@ -159,7 +159,7 @@ interface is general rather than one product's shape:
 - `exec` and the `foundata.utils.exec` fragment serve `foundata.zammad`. They
   wait for `foundata.nextcloud` and its `occ` commands as the second consumer.
 
-## Changing a helper<a id="changing-a-helper"></a>
+## Changing a helper<a id="helper-changes"></a>
 
 The README's [included content](./README.md#content) lists the supported
 symbols. Names with a leading underscore and incidental imports are internal.
@@ -184,7 +184,7 @@ the `ansible-test` lanes included, sees the copy. Do not put local paths into
 `antsibull-nox.toml`. The `import-check` session of a consumer fails until the
 `foundata.utils` revision it needs resolves from that path.
 
-## Unit test iteration<a id="unit-test-iteration"></a>
+## Unit test iteration<a id="test-iteration"></a>
 
 For quick iteration, run the unit tests directly with `pytest` and
 ansible-core in one Python environment. The TLS cases need the `openssl`
@@ -270,7 +270,7 @@ least one product collection passed its installed-artifact acceptance with it;
    ```
 
    A change that breaks a versioned interface needs a new major version; see
-   [Changing a helper](#changing-a-helper).
+   [Changing a helper](#helper-changes).
 
 2. **Move the version and the changelog to the new release.**
 
