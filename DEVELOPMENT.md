@@ -93,6 +93,11 @@ Below a deep checkout, nox gives each session a short symbolic link as
 `TMPDIR`, because Unix socket paths are limited in length. A test of code that
 refuses symbolic links in a path resolves `TMPDIR` first.
 
+Without `TMPDIR`, the sessions use `/var/tmp/nox-<uid>` instead of `/tmp`, which
+is often a small tmpfs. Every run shares this directory, and only you may use
+it. Nox warns and keeps `/tmp` when the directory has another owner or other
+permissions.
+
 Select the `ansible-test-*` meta sessions by name. Tags select nothing:
 antsibull-nox registers them for its CI matrix generator only. `-l` also lists
 the single lanes; run one by its name, for example
@@ -218,6 +223,10 @@ Delete those entries by name, keep the link targets, and remove the directory
 with `rmdir`. Leave symlinked or replaced paths and uncertain creators for
 investigation. Nox itself removes only the unchanged directory its invocation
 created.
+
+A killed Nox invocation can also leave `antsibull-nox-*` directories below
+`TMPDIR`, by default `/var/tmp/nox-<uid>`. Delete them when no Nox invocation of
+yours runs.
 
 ## Releases<a id="releases"></a>
 
