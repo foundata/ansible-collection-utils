@@ -11,6 +11,17 @@ particular its rules for shared code and documentation fragments. Each module
 utility's docstring states the rules it enforces and why; a change keeps them
 or revises them there.
 
+## Table of contents<a id="toc"></a>
+
+- [Prerequisites](#prerequisites)
+- [Checks](#checks)
+- [Boundaries](#boundaries)
+- [Changing a helper](#changing-a-helper)
+- [Consumers of an unreleased revision](#consumers)
+- [Unit test iteration](#unit-test-iteration)
+- [Troubleshooting](#troubleshooting)
+- [Releases](#releases)
+
 ## Prerequisites<a id="prerequisites"></a>
 
 - [uv](https://docs.astral.sh/uv/), or [nox](https://nox.thea.codes/) with
@@ -192,7 +203,7 @@ The `-s` flag prints the measured times of the loopback transport cases. The
 `ansible-test-units` lanes remain the reference, because they cover every
 admitted ansible-core and Python pair.
 
-## Troubleshooting
+## Troubleshooting<a id="troubleshooting"></a>
 
 To recover a short-path directory left by a killed Nox invocation, find it as
 `nox.*` below `XDG_RUNTIME_DIR`, or below `/var/tmp` without one;
