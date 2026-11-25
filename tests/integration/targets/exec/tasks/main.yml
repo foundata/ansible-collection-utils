@@ -60,16 +60,16 @@
       target_user: "root"
   ignore_errors: true
   loop:
-    - {case: "sleep", code: "deadline_exceeded"}
-    - {case: "stdout", code: "output_too_large"}
-    - {case: "stderr", code: "output_too_large"}
-    - {case: "descendant", code: "descendant_cleanup"}
-    - {case: "descendant_closed", code: "descendant_cleanup"}
-    - {case: "stdin_holder", code: "deadline_exceeded"}
-    - {case: "short_stdin", code: "command_io"}
-    - {case: "rejected", code: "rejected"}
-    - {case: "host_identity", code: "host_identity"}
-    - {case: "target_identity", code: "target_identity"}
+    - { case: "sleep", code: "deadline_exceeded" }
+    - { case: "stdout", code: "output_too_large" }
+    - { case: "stderr", code: "output_too_large" }
+    - { case: "descendant", code: "descendant_cleanup" }
+    - { case: "descendant_closed", code: "descendant_cleanup" }
+    - { case: "stdin_holder", code: "deadline_exceeded" }
+    - { case: "short_stdin", code: "command_io" }
+    - { case: "rejected", code: "rejected" }
+    - { case: "host_identity", code: "host_identity" }
+    - { case: "target_identity", code: "target_identity" }
   register: __exec_failures
 
 - name: "Verify failure codes, cleanup, mutation status and secret exclusion"

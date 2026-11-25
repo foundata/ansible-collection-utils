@@ -40,7 +40,7 @@ Run the checks from the collection's Git root. With
 [nox installed](#prerequisites), `nox` replaces `uv run noxfile.py`.
 
 ```bash
-uv run noxfile.py                 # fix, then run default checks
+uv run noxfile.py                 # format, then run default checks
 CI=true uv run noxfile.py         # check only
 uv run noxfile.py -l              # list sessions
 uv run noxfile.py -s lint         # Python, plugin YAML and typed unit tests
@@ -66,6 +66,10 @@ Among the default sessions:
   after checking that the rules the configuration enables are active. With
   `nox --no-venv` and the extension missing, it warns and runs only the stock
   rules.
+- `ansible-lint` only reports, with or without `CI=true`; correct its findings
+  by hand. Its fix mode is not available: ansible-lint refuses it with this
+  project's `.yamllint`, whose brace and comment rules its formatter cannot
+  meet, and says so in every run.
 - `ansible-lint` also checks the examples: each fenced `yaml` or `yml` block of
   `README.md` and the roles' READMEs that holds a list of plays or tasks, and
   each module's `EXAMPLES`. It lists the other blocks, such as variables or
@@ -84,8 +88,8 @@ Put the collection's own pytest suites below `tests/unit/` so ansible-test
 runs them. Other Python below `tests/` is linted by `helper-lint` but is not
 run as a test suite.
 
-A plain run applies the project's own rewrites before checking:
-`ansible-lint --fix`, Python and Markdown formatting. With `CI=true` every
+A plain run applies the project's own rewrites before checking: Python and
+Markdown formatting. With `CI=true` every
 session only checks. The default sessions also validate the changelog fragments
 and the generated `changelogs/changelog.yaml`, each on its own. Except for
 `helper-lint`, arguments after `--` go to the session's tool unchanged.
