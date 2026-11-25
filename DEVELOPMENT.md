@@ -296,10 +296,8 @@ A release of this collection consists of:
 
 The maintainer needs foundata's `release` command, `ansible-galaxy`,
 `antsibull-changelog`, an authenticated `gh`, a Galaxy API token and push
-access. `.releasing.toml` declares the release, and `build_ignore` keeps it out
-of the archive. foundata's
-[collection release procedure](https://github.com/foundata/releasing/blob/main/docs/ansible-collections.md)
-explains every `release` command below. The commands need Bash.
+access. `build_ignore` keeps `.releasing.toml` out of the archive. The commands
+below need Bash.
 
 Galaxy accepts a version once and never replaces it, so every check after step
 4 runs against the archive built there. A helper is published only after at
