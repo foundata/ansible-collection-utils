@@ -34,6 +34,9 @@ or revises them there.
 
 This utility collection has no product endpoint or Molecule scenario.
 
+Use an Ansible version matching [`meta/runtime.yml`](./meta/runtime.yml).
+Collection dependencies are declared in [`galaxy.yml`](./galaxy.yml).
+
 ## Checks<a id="checks"></a>
 
 Run the checks from the collection's Git root. With
@@ -248,12 +251,20 @@ A killed Nox invocation can also leave `antsibull-nox-*` directories below
 `TMPDIR`, by default `/var/tmp/nox-<uid>`. Delete them when no Nox invocation of
 yours runs.
 
+`license-check` takes its file list from Git and fails on a tracked file that is
+deleted but not staged; stage the deletion with `git rm`, then run the session
+again.
+
 ## Releases<a id="releases"></a>
 
 Each change users notice adds a fragment to `changelogs/fragments/`;
 `00-fragment-template.txt` lists the sections. `release` turns the fragments
 into `CHANGELOG.rst` and `changelogs/changelog.yaml`, so neither file is edited
 by hand.
+
+Fragments start with the first public release; a change made before it gets
+none. The `version_added` of a module, plugin, option or role entry point that
+exists before that release names the version of that release.
 
 Releases require `releasing>=7.0.0` for the `release` command. Install the
 development requirement in the maintainer's Python environment:
@@ -263,8 +274,17 @@ python -m pip install -r requirements-dev.txt
 ```
 
 `release build` runs the committed revision's Ansible sanity tests before
-building the archive. Set `repository` in `.releasing.toml` before the first
-release.
+building the archive.
+
+Antsibull's configuration is in
+[`changelogs/config.yaml`](./changelogs/config.yaml). Release metadata comes
+from [`galaxy.yml`](./galaxy.yml) and [`.releasing.toml`](./.releasing.toml).
+
+Maintainers use foundata's
+[Ansible collection release procedure](https://github.com/foundata/releasing/blob/main/docs/ansible-collections.md).
+It covers release preparation, building from the committed revision, publication
+to Ansible Galaxy, and verification. Publishing requires the maintainer's Galaxy
+and GitHub credentials.
 
 A release of this collection consists of:
 
