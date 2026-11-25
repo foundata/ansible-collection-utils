@@ -252,10 +252,6 @@ A killed Nox invocation can also leave `antsibull-nox-*` directories below
 `TMPDIR`, by default `/var/tmp/nox-<uid>`. Delete them when no Nox invocation of
 yours runs.
 
-`license-check` takes its file list from Git and fails on a tracked file that is
-deleted but not staged; stage the deletion with `git rm`, then run the session
-again.
-
 ## Releases<a id="releases"></a>
 
 Each change users notice adds a fragment to `changelogs/fragments/`;
