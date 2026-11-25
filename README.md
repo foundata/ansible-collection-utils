@@ -358,9 +358,12 @@ What it does not do:
 `prepare(locator, command)` function and four required qualification records:
 `deadline`, `cleanup`, `identity`, `environment`. `resolve()` rejects a wrong
 kind or unused non-null fields before product validation. Core inserts null
-values for omitted suboptions; these are not treated as supplied fields.
-The prepare function rejects conflicting values and builds both command and
-identity prefixes. The declared forms are:
+values for omitted suboptions; these are not treated as supplied fields. The
+prepare function rejects conflicting values and builds both command and identity
+prefixes. It receives no deadline: a product passes a bound method, such as
+`prepare=self.prepare`, of the object that holds the operation's `Deadline`, so
+preparation reaches the same budget that `run_bounded` gets. The declared forms
+are:
 
 |   Kind    |                                          Command and identity channel                                           | Qualification boundary |
 | --------- | --------------------------------------------------------------------------------------------------------------- | ---------------------- |
