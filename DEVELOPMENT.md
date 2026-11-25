@@ -57,8 +57,9 @@ Among the default sessions:
 
 - `runtime-check` installs the built collection in isolation and keeps only what
   ships: `meta/`, `plugins/`, `roles/` and `playbooks/`. It checks Python
-  imports, module documentation, and role loading and syntax, then runs the unit
-  tests against that installation. To check the exact archive of a
+  imports, module documentation, role loading and syntax, and the roles'
+  documentation as `ansible-doc -t role` shows it, then runs the unit tests
+  against that installation. To check the exact archive of a
   [release](#releases):
 
   ```sh
