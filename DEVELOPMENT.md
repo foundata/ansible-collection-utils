@@ -259,7 +259,7 @@ Each change users notice adds a fragment to `changelogs/fragments/`;
 into `CHANGELOG.rst` and `changelogs/changelog.yaml`, so neither file is edited
 by hand.
 
-Releases require `releasing>=7.0.0` for the `release` command. Install the
+Releases require `releasing>=8,<9` for the `release` command. Install the
 development requirement in the maintainer's Python environment:
 
 ```sh

@@ -5,4 +5,4 @@
 # SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-releasing>=7.0.0
+releasing>=8,<9
