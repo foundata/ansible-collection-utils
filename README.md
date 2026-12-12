@@ -427,12 +427,12 @@ an unknown outcome.
 
 Declare the dependency in the product collection's `galaxy.yml`. Use the lowest
 release that provides every symbol the collection imports, test that release
-and the newest 1.x release, and keep the upper bound below the next major
-version:
+and the newest release of the same major version, and keep the upper bound
+below the next major version:
 
 ```yaml
 dependencies:
-  "foundata.utils": ">=1.0.0,<2.0.0"
+  "foundata.utils": ">=2.0.0,<3.0.0"
 ```
 
 `ansible-galaxy collection install` then installs `foundata.utils` together

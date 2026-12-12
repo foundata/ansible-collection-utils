@@ -4,6 +4,14 @@ foundata.utils Ansible collection Release Notes
 
 .. contents:: Topics
 
+v2.0.0
+======
+
+Breaking Changes / Porting Guide
+--------------------------------
+
+- http_client - the endpoint option of ``http_argument_spec()`` and of the ``foundata.utils.http_client`` documentation fragment is named ``api_url`` instead of ``url``. A product reads ``module.params["api_url"]``, and its callers and ``module_defaults`` set ``api_url``. The name ``url`` is free for a product's own options. ``HttpClient`` itself is unchanged.
+
 v1.0.1
 ======
 

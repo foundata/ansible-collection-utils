@@ -194,7 +194,7 @@ The README's [included content](./README.md#content) lists the supported
 symbols. Names with a leading underscore and incidental imports are internal.
 Signatures, exceptions, defaults, error codes and fragment options of the listed
 symbols are versioned: a change that breaks one needs a new major version, and
-the consumers pin `foundata.utils` below 2.0.0.
+the consumers pin `foundata.utils` below the next major version.
 
 Add a changelog fragment for every user-visible change, as
 [`CONTRIBUTING.md`](./CONTRIBUTING.md#submitting-changes) describes. Before
