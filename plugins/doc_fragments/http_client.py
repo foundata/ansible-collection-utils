@@ -11,7 +11,7 @@ class ModuleDocFragment:
     DOCUMENTATION = r"""
 ---
 options:
-  url:
+  api_url:
     description:
       - "Base URL of the product's API endpoint, including the scheme and any path prefix, for example V(https://firewall.example.com/api)."
       - "Must not contain credentials, a query string or a fragment. The host must be a name IDNA can encode or an IP address."

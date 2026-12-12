@@ -445,12 +445,12 @@ def http_argument_spec() -> dict[str, Any]:
     The options match the ``foundata.utils.http_client`` documentation fragment. A
     product adds its credential options to the copy and may override an
     entry; each call builds a new specification, so extending it affects no
-    other module. ``url`` is included and required because the client
+    other module. ``api_url`` is included and required because the client
     consumes it; a product that offers an environment variable fallback
     overrides the entry and its description.
     """
     return {
-        "url": {"type": "str", "required": True},
+        "api_url": {"type": "str", "required": True},
         "validate_certs": {"type": "bool", "default": True},
         "ca_path": {"type": "path"},
         "use_proxy": {"type": "bool", "default": True},

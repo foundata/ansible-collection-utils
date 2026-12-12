@@ -550,10 +550,10 @@ def test_response_repr_hides_headers_and_body() -> None:
 def test_argument_spec_is_fresh() -> None:
     first, second = http_argument_spec(), http_argument_spec()
     assert first == second and first is not second
-    first["url"]["default"] = "mutated"
-    assert "default" not in http_argument_spec()["url"]
+    first["api_url"]["default"] = "mutated"
+    assert "default" not in http_argument_spec()["api_url"]
     assert set(first) == {
-        "url",
+        "api_url",
         "validate_certs",
         "ca_path",
         "use_proxy",
@@ -562,7 +562,7 @@ def test_argument_spec_is_fresh() -> None:
     }
     assert first["timeout"]["default"] == DEFAULT_TIMEOUT_SECONDS
     assert first["deadline"]["default"] == DEFAULT_DEADLINE_SECONDS
-    assert first["url"]["required"] is True
+    assert first["api_url"]["required"] is True
     assert first["ca_path"]["type"] == "path"
     assert RESERVED_HEADERS >= {"accept-encoding", "user-agent"}
 

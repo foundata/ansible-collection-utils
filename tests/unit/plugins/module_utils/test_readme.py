@@ -25,7 +25,7 @@ def run_example(
     **options: Any,
 ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
     params = {
-        "url": "https://localhost",
+        "api_url": "https://localhost",
         "api_key": INPUT_SECRET,
         "name": "web",
         "_ansible_remote_tmp": "/tmp",
@@ -110,7 +110,7 @@ def test_example_rejects_malformed_or_mismatched_item(
     "options, code",
     [
         ({"deadline": 0}, "invalid_deadline"),
-        ({"url": "not-a-url"}, "invalid_url"),
+        ({"api_url": "not-a-url"}, "invalid_url"),
         ({"name": ".."}, "invalid_name"),
     ],
 )

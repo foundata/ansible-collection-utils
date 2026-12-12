@@ -23,7 +23,7 @@ options:
     default: "GET"
     choices: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
   path:
-    description: "Request path within O(url), with an optional query string."
+    description: "Request path within O(api_url), with an optional query string."
     type: str
     default: "/"
   token:
@@ -52,7 +52,7 @@ EXAMPLES = r"""
 ---
 - name: "Probe a loopback endpoint"
   http_probe:
-    url: "http://127.0.0.1:8080"
+    api_url: "http://127.0.0.1:8080"
     path: "/ok"
     deadline: 5
   register: __probe
@@ -181,7 +181,7 @@ def main() -> None:
     deadline: Deadline | None = None
     try:
         client = HttpClient(
-            params["url"],
+            params["api_url"],
             user_agent="foundata.utils-http-probe/1.0",
             validate_certs=params["validate_certs"],
             ca_path=params["ca_path"],

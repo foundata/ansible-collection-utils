@@ -251,7 +251,7 @@ What it does not do:
 
 ### Documentation fragment `foundata.utils.http_client`<a id="fragment-http"></a>
 
-Documents `url`, `validate_certs`, `ca_path`, `use_proxy`, `timeout` and
+Documents `api_url`, `validate_certs`, `ca_path`, `use_proxy`, `timeout` and
 `deadline`, matching `http_argument_spec()`. Credential options stay with
 the product, which may also override an option's description, for example
 to name an environment variable fallback. Each consumer validates its
@@ -519,7 +519,7 @@ class Client:
 
     def __init__(self, params):
         self._http = HttpClient(
-            params["url"],
+            params["api_url"],
             user_agent="foundata.example/1.0",
             validate_certs=params["validate_certs"],
             ca_path=params["ca_path"],
