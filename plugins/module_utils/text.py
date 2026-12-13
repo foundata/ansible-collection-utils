@@ -240,7 +240,8 @@ def redact(
             for secret in values
             for start in range(len(secret) - MIN_FRAGMENT_LENGTH + 1)
         }
-        lookahead = max(MIN_FRAGMENT_LENGTH, max(map(len, forms), default=0))
+        longest = max(map(len, forms), default=0)
+        lookahead = max(MIN_FRAGMENT_LENGTH, longest)
         budget = size + lookahead
         source = _prefix(text, budget + 1)
         truncated = len(source) > budget

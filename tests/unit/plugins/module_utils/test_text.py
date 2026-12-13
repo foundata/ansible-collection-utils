@@ -199,7 +199,7 @@ def test_cycles_and_deep_secret_containers_are_finite() -> None:
     mapping: dict[str, Any] = {"self": cycle, "value": "bravo"}
     cycle.extend([cycle, mapping])
     deep: list[Any] = [cycle]
-    for _ in range(2000):
+    for _depth in range(2000):
         deep = [deep]
     assert redact("alpha bravo", deep) == "******** ********"
 
@@ -207,7 +207,7 @@ def test_cycles_and_deep_secret_containers_are_finite() -> None:
 def test_generator_of_temporary_containers_contributes_every_secret() -> None:
     rng = random.Random(114)
     values = [
-        "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=10)) for _ in range(30)
+        "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=10)) for _value in range(30)
     ]
     assert redact("|".join(values), ([value] for value in values)) == "|".join(
         [REDACTION] * len(values)
@@ -278,9 +278,10 @@ def test_long_overlapping_unicode_secret_finishes_promptly() -> None:
 
 def test_generated_redaction_matches_independent_character_coverage() -> None:
     rng = random.Random(112)
-    for _ in range(300):
+    for _case in range(300):
         secrets = [
-            "".join(rng.choices("abcde", k=rng.randrange(4, 18))) for _ in range(3)
+            "".join(rng.choices("abcde", k=rng.randrange(4, 18)))
+            for _secret in range(3)
         ]
         text = "".join(rng.choices("abcde! ", k=rng.randrange(1, 90)))
         covered: set[int] = set()
@@ -318,7 +319,7 @@ def test_generated_redaction_matches_independent_character_coverage() -> None:
 
 def test_generated_unshared_text_equals_bounded_text() -> None:
     rng = random.Random(113)
-    for _ in range(200):
+    for _case in range(200):
         text = "".join(rng.choices("ABCDE\0\n\x7f\x85 ", k=rng.randrange(100)))
         secret = "".join(rng.choices("vwxyz", k=rng.randrange(4, 30)))
         clean = "".join(
