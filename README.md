@@ -128,10 +128,12 @@ What it guarantees:
 
 Work is bounded by taking at most `limit` plus the longest case-folded secret
 form (at least four) source characters before matching. If more text follows,
-the suffix is lookahead only: it recognizes a secret crossing the publication
-boundary. Replacements and stripping can therefore leave fewer than `limit`
-characters, including an empty result for a long blank prefix. The helper does
-not scan farther to fill the output. This also applies when joining list text.
+publication stops before a suffix that could complete a whole-secret or fragment
+match beyond the scanned prefix. Proven text after a shrinking replacement
+remains publishable. Replacements and stripping can still leave fewer than
+`limit` characters, including an empty result for a long blank prefix. The
+helper does not scan farther to fill the output. This also applies when joining
+list text.
 
 What it does not do:
 

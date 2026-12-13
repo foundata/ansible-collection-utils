@@ -150,6 +150,11 @@ def test_long_input_publishes_only_the_prefix_proved_by_lookahead() -> None:
     assert redact("abcd!" * 1000, ["abcd"], 10) == "********!*"
 
 
+def test_long_secret_replacement_keeps_proven_following_text() -> None:
+    secret = "Synthetic" * 100
+    assert redact(secret + "!" * 2000, [secret], 32) == REDACTION + "!" * 24
+
+
 @pytest.mark.parametrize("number", [*range(32), *range(127, 160)])
 def test_control_characters_become_spaces(number: int) -> None:
     assert redact("a" + chr(number) + "b", []) == "a b"
@@ -199,6 +204,16 @@ def test_cycles_and_deep_secret_containers_are_finite() -> None:
     assert redact("alpha bravo", deep) == "******** ********"
 
 
+def test_generator_of_temporary_containers_contributes_every_secret() -> None:
+    rng = random.Random(114)
+    values = [
+        "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=10)) for _ in range(30)
+    ]
+    assert redact("|".join(values), ([value] for value in values)) == "|".join(
+        [REDACTION] * len(values)
+    )
+
+
 @pytest.mark.parametrize("secrets", [None, 42, True, [1234, False, None, ""], b"alpha"])
 def test_invalid_and_empty_secret_values_are_ignored(secrets: Any) -> None:
     assert redact("alpha 1234 True", secrets) == "alpha 1234 True"
@@ -244,7 +259,7 @@ def test_four_megabytes_with_a_long_secret_finishes_promptly() -> None:
     result = redact(text, [secret])
     elapsed = time.monotonic() - started
     print(f"text.redact: 4 MiB, 16384-character secret: {elapsed:.6f}s")
-    assert result == "[********"
+    assert result == "[********]" + "!" * (DEFAULT_MESSAGE_LIMIT - 10)
     # Broad enough for a loaded host; catches full-input quadratic scans.
     assert elapsed < 10.0
 
@@ -286,6 +301,12 @@ def test_generated_redaction_matches_independent_character_coverage() -> None:
                 expected += REDACTION
         result = redact(text, secrets)
         assert result == expected.strip()[:DEFAULT_MESSAGE_LIMIT]
+        limit = rng.randrange(1, 25)
+        shortened = redact(text, secrets, limit)
+        # A bounded scan may stop early at an unfinished match, but must
+        # preserve a prefix of the full independently redacted diagnostic.
+        assert expected.strip().startswith(shortened)
+        assert len(shortened) <= limit
         for outside in result.split(REDACTION):
             for index in range(len(outside) - 3):
                 assert all(
