@@ -40,6 +40,7 @@ newer where a module runs.
 ## Table of contents<a id="toc"></a>
 
 - [Included content](#content)
+  - [`text`](#text)
   - [`errors`](#errors)
   - [`deadline`](#deadline)
   - [`http_client`](#http-client)
@@ -66,6 +67,7 @@ interfaces. Names with a leading underscore are internal.
 
 |    Module     | Supported symbols |
 | ------------- | ----------------- |
+| `text`        | `redact`, `DEFAULT_MESSAGE_LIMIT`, `MIN_FRAGMENT_LENGTH`, `REDACTION` |
 | `errors`      | `ApiError`, `TransportTimeout`, `ErrorSchema`, `FailsJson`, `fail_from`, `merge_error_codes`, `OUTCOMES`, `RESERVED_RESULT_KEYS` |
 | `deadline`    | `Deadline`, `ERROR_CODES`, `MAX_SECONDS` |
 | `http_client` | `HttpClient`, `HttpResponse`, `decode_json`, `http_argument_spec`, `ERROR_CODES`, `HTTP_METHODS`, `RESERVED_HEADERS`, `DEFAULT_TIMEOUT_SECONDS`, `DEFAULT_DEADLINE_SECONDS`, `DEFAULT_MAX_BODY_BYTES` |
@@ -81,6 +83,81 @@ credential, fails as `ApiError` with category `argument`, so the module's catch
 boundary reports it like any other expected failure. A value only product code
 sets, such as the user agent, the body limit, the method or a header name,
 raises `ValueError` or `TypeError`: that is a programming error.
+
+
+### `text`<a id="text"></a>
+
+`redact(text, secrets, limit=512)` prepares a product's error or validation
+message for publication. Supply every secret sent with the request, including
+credentials and string values in secret fields. The same rule applies to every
+message, including a secret field's validation; unrelated text remains
+publishable.
+
+What it guarantees:
+
+- Every complete secret occurrence is replaced, without regard to case, in plain
+  text, JSON string contents (with or without ASCII escaping and optional
+  escaped slashes), URL percent-encoding (`quote` and `quote_plus`, with literal
+  or encoded slashes), and HTML escaping (with or without quotes). Unicode case
+  folding handles changes such as `Straße` to `STRASSE`; a match must cover
+  complete original characters. Each encoding is generated from the supplied
+  secret before comparison.
+- Every run of at least `MIN_FRAGMENT_LENGTH` (four) consecutive characters
+  shared with a plain secret is replaced, with case preserved for comparison. A
+  shorter secret is matched only as a whole occurrence, even within a longer
+  word. Four-character coincidences in otherwise useful words are replaced too.
+- Touching or overlapping matches become one `REDACTION` (`********`),
+  independent of their lengths or count. Matches are collected before
+  replacement; a secret containing the placeholder cannot cause repeated
+  replacement.
+- C0, DEL and C1 control characters become spaces. Matches in both the original
+  and the normalized text are replaced, so normalization cannot introduce an
+  exposed secret. The result is stripped and cut to `limit` characters after
+  replacement; the final cut may shorten a placeholder.
+- String entries of list text are joined with spaces; other entries are ignored.
+  Other non-string text returns an empty string. Secrets are a finite iterable;
+  nested lists and dictionaries contribute string leaves, never dictionary keys.
+  Empty strings, numbers, booleans and other leaves are ignored. A top-level
+  string is one secret and a top-level dictionary contributes values. Cycles are
+  visited once.
+- `DEFAULT_MESSAGE_LIMIT` is 512. A non-integer or boolean limit uses the
+  default; a nonpositive integer gives an empty string. Invalid non-iterable
+  secrets contribute nothing. A custom input protocol that raises gives a
+  bounded placeholder without logging its exception, including `SystemExit` or
+  `KeyboardInterrupt`. The helper keeps no per-call state.
+
+Work is bounded by taking at most `limit` plus the longest case-folded secret
+form (at least four) source characters before matching. If more text follows,
+the suffix is lookahead only: it recognizes a secret crossing the publication
+boundary. Replacements and stripping can therefore leave fewer than `limit`
+characters, including an empty result for a long blank prefix. The helper does
+not scan farther to fill the output. This also applies when joining list text.
+
+What it does not do:
+
+- It does not cover hashes, arbitrary encoding chains or transformed echoes with
+  no shared four-character plain run. Encoded fragments have no separate
+  matching rule. This is an accepted gap; a consumer supplies additional known
+  secret values when it has them.
+- It does not decide which request fields are secret, parse product response
+  shapes, classify failures or publish anything itself. Keep secret inputs
+  marked `no_log=True`, raw responses internal and `exception=None` on the
+  failure path.
+
+For a PEM key with uppercase `BEGIN PRIVATE KEY` and `END PRIVATE KEY` headers,
+`Invalid private key` stays intact if the key body shares no four-character run
+with it. Fragment comparison is case-sensitive. `Invalid PRIVATE KEY` becomes
+`Invalid********`: the shared run includes the space before `PRIVATE`.
+
+In a product failure path, give the sanitized text to a field allowed by the
+product's `ErrorSchema`. The schema validator can do the sanitization itself, as
+the [complete example](#usage) shows:
+
+For example, the failure handler computes
+`message = redact(product_message, request_secrets)` and calls
+`fail_from(module, error, schema=schema, msg="Request failed", changed=write_attempted, outcome="unknown" if write_attempted else "unchanged", fields={"product_message": message})`.
+Import `redact` from
+`ansible_collections.foundata.utils.plugins.module_utils.text`.
 
 
 ### `errors`<a id="errors"></a>
@@ -129,7 +206,8 @@ What it guarantees:
 What it does not do:
 
 - It does not bound or redact text. Nothing in the collection publishes
-  product text; a product parser turns product output into local codes.
+  product text automatically; a product parser turns output into local codes
+  and can prepare selected message fields with [`text.redact`](#text).
 - It does not decide `changed` or `outcome`. The caller tracks mutation.
 - It does not check a field's name against the success result. Choose
   failure field names that do not appear in the module's success result
@@ -432,8 +510,11 @@ below the next major version:
 
 ```yaml
 dependencies:
-  "foundata.utils": ">=2.0.0,<3.0.0"
+  "foundata.utils": ">=2.1.0,<3.0.0"
 ```
+
+This example uses `text.redact`, added for 2.1.0. Until that release is
+published, test an [installed unreleased revision](./DEVELOPMENT.md#consumers).
 
 `ansible-galaxy collection install` then installs `foundata.utils` together
 with the product collection.
@@ -467,6 +548,7 @@ from ansible_collections.foundata.utils.plugins.module_utils.http_client import 
     HttpClient,
     decode_json,
 )
+from ansible_collections.foundata.utils.plugins.module_utils.text import redact
 
 SCHEMA = ErrorSchema(
     codes_by_category=merge_error_codes(
@@ -482,11 +564,19 @@ SCHEMA = ErrorSchema(
         },
     ),
     fallback=("internal", None),
+    # This request sends only one secret; include secret body fields when used.
+    field_validators={
+        "product_message": lambda value: redact(value, [module.params["api_key"]]),
+    },
 )
 
 
 class ProductError(ApiError):
-    """A failure the product client classified; never carries product text."""
+    """A classified failure with separate internal product text."""
+
+    def __init__(self, message, *, product_message=None, **kwargs):
+        super().__init__(message, **kwargs)
+        self.product_message = product_message
 
 
 def item_path(name):
@@ -554,9 +644,17 @@ class Client:
                 "Not found", category="product", code="not_found", status=404
             )
         if response.status >= 400:
-            # The product refused the request; its text stays unread.
+            # The product documents message as its diagnostic field.
+            try:
+                document = decode_json(response.body)
+            except ApiError:
+                document = {}
+            product_message = (
+                document.get("message") if isinstance(document, dict) else None
+            )
             raise ProductError(
                 "Request rejected",
+                product_message=product_message,
                 category="product",
                 code="rejected",
                 status=response.status,
@@ -612,14 +710,17 @@ except ApiError as error:
         msg="Enabling the item failed",
         changed=attempts > 0,
         outcome="unknown" if attempts > 0 else "unchanged",
+        fields={"product_message": getattr(error, "product_message", None)},
     )
 ```
 
-The helper supplies these allowlisted failure fields. Ansible may add
-invocation metadata and a message-free call stack; from ansible-core 2.22 on,
-the raw module result may also carry declared `no_log` values in a private
-field for the controller. Neither the handled exception text nor raw product
-responses are published by `fail_from`.
+The helper supplies these allowlisted failure fields. Ansible may add invocation
+metadata and a message-free call stack; from ansible-core 2.22 on, the raw
+module result may also carry declared `no_log` values in a private field for the
+controller. Neither the handled exception text nor raw product responses are
+published by `fail_from`. The schema explicitly permits the selected product
+message only after `redact` processes it. For a refusal whose message is
+`Name is already in use`, the result is:
 
 ```json
 {
@@ -629,7 +730,8 @@ responses are published by `fail_from`.
   "error_code": "rejected",
   "http_status": 409,
   "changed": true,
-  "outcome": "unknown"
+  "outcome": "unknown",
+  "product_message": "Name is already in use"
 }
 ```
 

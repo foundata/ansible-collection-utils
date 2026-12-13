@@ -1,0 +1,8 @@
+---
+minor_changes:
+  - >-
+    text - Add ``redact`` to bound product messages and replace complete
+    request secrets in plain, JSON, URL and HTML forms, together with
+    case-sensitive shared plain-text runs of four or more characters.
+    Touching or overlapping matches use one fixed placeholder; unknown
+    transformations such as hashes remain outside the matching contract.
