@@ -4,6 +4,15 @@ foundata.utils Ansible collection Release Notes
 
 .. contents:: Topics
 
+v2.1.0
+======
+
+Minor Changes
+-------------
+
+- http_client - The documentation fragment describes ``api_url`` as the address the product collection names, usually the server's root, instead of suggesting a path prefix.
+- text - Add ``redact`` to bound product messages and replace complete request secrets in plain, JSON, URL and HTML forms, together with case-sensitive shared plain-text runs of four or more characters. Touching or overlapping matches use one fixed placeholder; unknown transformations such as hashes remain outside the matching contract.
+
 v2.0.0
 ======
 

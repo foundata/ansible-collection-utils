@@ -1,6 +1,21 @@
 ---
 ancestor: null
 releases:
+  2.1.0:
+    changes:
+      minor_changes:
+        - http_client - The documentation fragment describes ``api_url`` as the address
+          the product collection names, usually the server's root, instead of suggesting
+          a path prefix.
+        - text - Add ``redact`` to bound product messages and replace complete request
+          secrets in plain, JSON, URL and HTML forms, together with case-sensitive
+          shared plain-text runs of four or more characters. Touching or overlapping
+          matches use one fixed placeholder; unknown transformations such as hashes
+          remain outside the matching contract.
+    fragments:
+      - http-client-api-url-text.yaml
+      - text-redaction.yaml
+    release_date: '2026-12-14'
   2.0.0:
     changes:
       breaking_changes:
