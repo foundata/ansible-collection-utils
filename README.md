@@ -515,9 +515,6 @@ dependencies:
   "foundata.utils": ">=2.1.0,<3.0.0"
 ```
 
-This example uses `text.redact`, added for 2.1.0. Until that release is
-published, test an [installed unreleased revision](./DEVELOPMENT.md#consumers).
-
 `ansible-galaxy collection install` then installs `foundata.utils` together
 with the product collection.
 
