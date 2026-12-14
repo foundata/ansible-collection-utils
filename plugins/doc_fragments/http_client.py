@@ -13,7 +13,9 @@ class ModuleDocFragment:
 options:
   api_url:
     description:
-      - "Base URL of the product's API endpoint, including the scheme and any path prefix, for example V(https://firewall.example.com/api)."
+      - "URL of the product's API, including the scheme. Give the address the product collection's documentation names."
+      - "Most collections expect the server's root, for example V(https://service.example.com), and add the API path themselves."
+      - "Add a path only where that documentation asks for one."
       - "Must not contain credentials, a query string or a fragment. The host must be a name IDNA can encode or an IP address."
     type: str
     required: true

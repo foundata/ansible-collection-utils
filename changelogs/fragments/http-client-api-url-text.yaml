@@ -1,0 +1,6 @@
+---
+minor_changes:
+  - >-
+    http_client - The documentation fragment describes ``api_url`` as the
+    address the product collection names, usually the server's root, instead
+    of suggesting a path prefix.
