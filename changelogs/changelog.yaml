@@ -1,6 +1,18 @@
 ---
 ancestor: null
 releases:
+  2.1.1:
+    changes:
+      bugfixes:
+        - text - ``redact`` no longer replaces ordinary words that a secret happens
+          to contain, such as ``invalid`` and ``http`` for a secret webhook URL. The
+          minimum length of a case-sensitive plain-text fragment it replaces is eight
+          characters instead of four, so a fragment of four to seven characters can
+          now appear in a message. Complete secrets of any length still match in all
+          supported forms.
+    fragments:
+      - text-fragment-length.yaml
+    release_date: '2026-12-16'
   2.1.0:
     changes:
       minor_changes:
