@@ -24,7 +24,7 @@ from ansible_collections.foundata.utils.plugins.module_utils.text import (
 
 def test_public_defaults() -> None:
     assert DEFAULT_MESSAGE_LIMIT == 512
-    assert MIN_FRAGMENT_LENGTH == 4
+    assert MIN_FRAGMENT_LENGTH == 8
     assert REDACTION == "********"
     assert redact("!" * 600, []) == "!" * 512
 
@@ -73,17 +73,34 @@ def test_casefold_matches_only_complete_characters() -> None:
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("[abcd]", "[********]"),
-        ("[abc]", "[abc]"),
+        ("[abcdefgh]", "[********]"),
+        ("[abcdefg]", "[abcdefg]"),
         ("[abcdefghij]", "[********]"),
-        ("[ABCD]", "[ABCD]"),
-        ("[abcd] and [ghij]", "[********] and [********]"),
+        ("[ABCDEFGH]", "[ABCDEFGH]"),
+        ("[abcdefgh] and [cdefghij]", "[********] and [********]"),
     ],
 )
-def test_plain_fragments_have_a_case_sensitive_four_character_floor(
+def test_plain_fragments_have_a_case_sensitive_length_threshold(
     text: str, expected: str
 ) -> None:
     assert redact(text, ["!abcdefghij?"]) == expected
+
+
+def test_webhook_diagnostic_keeps_protocol_words_but_redacts_the_url() -> None:
+    endpoint = "hooks.example.invalid/http-relay/synthetic"
+    message = (
+        "The provided endpoint is invalid, no http or https protocol was specified."
+    )
+    assert redact(message, [endpoint]) == message
+    assert redact(f"{message} {endpoint}", [endpoint]) == f"{message} {REDACTION}"
+
+
+@pytest.mark.parametrize("secret", ["abcde", "abcdef", "abcdefg"])
+def test_short_secret_matches_only_in_full(secret: str) -> None:
+    partial = secret[:-1]
+    assert redact(f"{partial} x{secret.upper()}y", [secret]) == (
+        f"{partial} x{REDACTION}y"
+    )
 
 
 @pytest.mark.parametrize(
@@ -99,8 +116,8 @@ def test_short_secrets_are_whole_occurrences_without_word_boundaries(
 @pytest.mark.parametrize(
     ("text", "secrets"),
     [
-        ("abcdefgh", ["!abcd?", "!efgh?"]),
-        ("abcdef", ["!abcd?", "!cdef?"]),
+        ("abcdefghijklmnop", ["!abcdefgh?", "!ijklmnop?"]),
+        ("abcdefghijkl", ["!abcdefgh?", "!efghijkl?"]),
         ("abcdef", ["abcd", "cdef"]),
         ("aaaaaa", ["aaaa"]),
         ("abcabc", ["abc"]),
@@ -125,8 +142,8 @@ def test_pem_header_does_not_match_lowercase_diagnostic_fragments() -> None:
 
 
 def test_placeholder_inside_secret_does_not_reprocess_inserted_text() -> None:
-    assert redact("[abcd]", ["abcd********efgh"]) == "[********]"
-    assert redact("[abcd********efgh]", ["abcd********efgh"]) == "[********]"
+    assert redact("[abcdefgh]", ["abcdefgh********ijkl"]) == "[********]"
+    assert redact("[abcdefgh********ijkl]", ["abcdefgh********ijkl"]) == "[********]"
     assert redact("[********]", ["********"]) == "[********]"
     assert redact("[original]", ["*"]) == "[original]"
 
@@ -136,6 +153,33 @@ def test_match_crossing_output_cut_is_replaced_before_cutting(limit: int) -> Non
     secret = "Synthetic / value"
     for echo in (secret.swapcase(), quote(secret, safe=""), quote_plus(secret)):
         assert redact("!!!" + echo + "?", [secret], limit) == ("!!!********?")[:limit]
+
+
+@pytest.mark.parametrize("visible", range(1, MIN_FRAGMENT_LENGTH))
+def test_fragment_crossing_output_cut_is_replaced_before_cutting(visible: int) -> None:
+    fragment = "a" * MIN_FRAGMENT_LENGTH
+    prefix = "!" * (DEFAULT_MESSAGE_LIMIT - visible)
+    assert redact(prefix + fragment, [f"-{fragment}-"]) == prefix + REDACTION[:visible]
+
+
+@pytest.mark.parametrize("visible", range(1, MIN_FRAGMENT_LENGTH))
+def test_unfinished_fragment_at_lookahead_edge_is_withheld(visible: int) -> None:
+    fragment = "a" * MIN_FRAGMENT_LENGTH
+    secret = f"-{fragment}-"
+    limit = 16
+    # Adjacent whole matches shrink to one placeholder. Only part of the
+    # fragment fits in the scan, and it cannot start a whole-secret match.
+    budget = limit + len(secret)
+    prefix = "x" * (budget - visible - 1) + "|"
+    assert redact(prefix + fragment, ["x", secret], limit) == REDACTION + "|"
+    assert redact(prefix + fragment[:visible], ["x", secret], limit) == (
+        REDACTION + "|" + fragment[:visible]
+    )
+
+
+def test_minimum_lookahead_bounds_input_even_without_secrets() -> None:
+    limit = 16
+    assert redact(" " * limit + "!" * limit, [], limit) == "!" * MIN_FRAGMENT_LENGTH
 
 
 def test_lookahead_tail_cannot_leak_after_redaction_shrinks_the_prefix() -> None:
@@ -163,7 +207,7 @@ def test_control_characters_become_spaces(number: int) -> None:
 def test_controls_cannot_hide_a_secret_or_create_one_in_the_output() -> None:
     assert redact("[ab\ncd]", ["ab\ncd"]) == "[********]"
     assert redact("[ab\ncd]", ["ab cd"]) == "[********]"
-    assert redact("[ab\ncd]", ["!ab cd?"]) == "[********]"
+    assert redact("[abcd\nefg]", ["!abcd efg?"]) == "[********]"
 
 
 def test_strip_and_limit_follow_replacement() -> None:
@@ -278,19 +322,25 @@ def test_long_overlapping_unicode_secret_finishes_promptly() -> None:
 
 def test_generated_redaction_matches_independent_character_coverage() -> None:
     rng = random.Random(112)
-    for _case in range(300):
+    for case in range(300):
         secrets = [
-            "".join(rng.choices("abcde", k=rng.randrange(4, 18)))
+            "".join(rng.choices("abcde", k=rng.randrange(MIN_FRAGMENT_LENGTH, 18)))
             for _secret in range(3)
         ]
         text = "".join(rng.choices("abcde! ", k=rng.randrange(1, 90)))
+        # Random strings rarely share a long run. Seed both matches and
+        # near misses while leaving some messages entirely random.
+        if case % 3:
+            offset = rng.randrange(len(text) + 1)
+            length = rng.randrange(MIN_FRAGMENT_LENGTH - 1, len(secrets[0]) + 1)
+            text = text[:offset] + secrets[0][:length] + text[offset:]
         covered: set[int] = set()
         for start in range(len(text)):
             for end in range(start + 1, len(text) + 1):
                 candidate = text[start:end]
                 if any(
                     candidate.casefold() == secret.casefold()
-                    or (len(candidate) >= 4 and candidate in secret)
+                    or (len(candidate) >= MIN_FRAGMENT_LENGTH and candidate in secret)
                     for secret in secrets
                 ):
                     covered.update(range(start, end))
@@ -309,9 +359,10 @@ def test_generated_redaction_matches_independent_character_coverage() -> None:
         assert expected.strip().startswith(shortened)
         assert len(shortened) <= limit
         for outside in result.split(REDACTION):
-            for index in range(len(outside) - 3):
+            for index in range(len(outside) - MIN_FRAGMENT_LENGTH + 1):
                 assert all(
-                    outside[index : index + 4] not in secret for secret in secrets
+                    outside[index : index + MIN_FRAGMENT_LENGTH] not in secret
+                    for secret in secrets
                 )
         if not covered:
             assert result == text.strip()[:DEFAULT_MESSAGE_LIMIT]
@@ -321,7 +372,7 @@ def test_generated_unshared_text_equals_bounded_text() -> None:
     rng = random.Random(113)
     for _case in range(200):
         text = "".join(rng.choices("ABCDE\0\n\x7f\x85 ", k=rng.randrange(100)))
-        secret = "".join(rng.choices("vwxyz", k=rng.randrange(4, 30)))
+        secret = "".join(rng.choices("vwxyz", k=rng.randrange(MIN_FRAGMENT_LENGTH, 30)))
         clean = "".join(
             " " if ord(char) < 32 or 127 <= ord(char) <= 159 else char for char in text
         )

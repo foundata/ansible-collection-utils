@@ -4,13 +4,13 @@
 
 Every message follows the same rule, including a secret field's validation:
 replace complete secret forms without regard to case, and case-sensitive runs
-of at least four characters shared with a plain secret. Merge touching and
+of at least eight characters shared with a plain secret. Merge touching and
 overlapping matches before inserting one fixed placeholder per span. Matching
 never examines inserted placeholders, even when a secret contains one.
 
 Whole forms are plain text, JSON string contents, URL quote/quote_plus and
 HTML escaping. Case folding preserves original character boundaries. Hashes,
-other transformations and encoded fragments sharing no four-character plain
+other transformations and encoded fragments sharing no eight-character plain
 run are an accepted gap, not grounds to suppress the rest of a message. The
 caller supplies all request secrets; this helper does not identify secret
 fields, validate product response shapes, log or retain per-call state.
@@ -36,8 +36,8 @@ from urllib.parse import quote, quote_plus
 DEFAULT_MESSAGE_LIMIT = 512
 """Default maximum output length in characters, matching product diagnostics."""
 
-MIN_FRAGMENT_LENGTH = 4
-"""Minimum case-sensitive shared plain-text run to replace."""
+MIN_FRAGMENT_LENGTH = 8
+"""Minimum case-sensitive plain-text run to replace, limiting incidental matches."""
 
 REDACTION = "********"
 """Fixed replacement for each union of touching or overlapping matches."""
@@ -213,7 +213,7 @@ def redact(
     Shorter secrets match only complete occurrences, even within a word.
     Unknown transformations such as hashes are not covered. For example,
     ``Invalid private key`` stays intact for a PEM key whose uppercase header
-    shares no four-character run with that diagnostic.
+    shares no eight-character run with that diagnostic.
 
     C0, DEL and C1 controls become spaces, then the replaced result is stripped
     and cut. A final cut can shorten a placeholder. Only limit plus the longest

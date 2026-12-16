@@ -102,10 +102,10 @@ What it guarantees:
   folding handles changes such as `Straße` to `STRASSE`; a match must cover
   complete original characters. Each encoding is generated from the supplied
   secret before comparison.
-- Every run of at least `MIN_FRAGMENT_LENGTH` (four) consecutive characters
-  shared with a plain secret is replaced, with case preserved for comparison. A
-  shorter secret is matched only as a whole occurrence, even within a longer
-  word. Four-character coincidences in otherwise useful words are replaced too.
+- Every run of at least `MIN_FRAGMENT_LENGTH` (eight) consecutive characters
+  shared with a plain secret is replaced, with case preserved for comparison.
+  This includes coincidental matches. A shorter secret is matched only as a
+  whole occurrence, even within a longer word.
 - Touching or overlapping matches become one `REDACTION` (`********`),
   independent of their lengths or count. Matches are collected before
   replacement; a secret containing the placeholder cannot cause repeated
@@ -127,7 +127,7 @@ What it guarantees:
   `KeyboardInterrupt`. The helper keeps no per-call state.
 
 Work is bounded by taking at most `limit` plus the longest case-folded secret
-form (at least four) source characters before matching. If more text follows,
+form (at least eight) source characters before matching. If more text follows,
 publication stops before a suffix that could complete a whole-secret or fragment
 match beyond the scanned prefix. Proven text after a shrinking replacement
 remains publishable. Replacements and stripping can still leave fewer than
@@ -138,7 +138,7 @@ list text.
 What it does not do:
 
 - It does not cover hashes, arbitrary encoding chains or transformed echoes with
-  no shared four-character plain run. Encoded fragments have no separate
+  no shared eight-character plain run. Encoded fragments have no separate
   matching rule. This is an accepted gap; a consumer supplies additional known
   secret values when it has them.
 - It does not decide which request fields are secret, parse product response
@@ -146,8 +146,12 @@ What it does not do:
   marked `no_log=True`, raw responses internal and `exception=None` on the
   failure path.
 
+For a secret such as `hooks.example.invalid/http-relay`, the words `invalid`,
+`http` and `https` stay readable in a diagnostic. An echo of the complete URL is
+still replaced.
+
 For a PEM key with uppercase `BEGIN PRIVATE KEY` and `END PRIVATE KEY` headers,
-`Invalid private key` stays intact if the key body shares no four-character run
+`Invalid private key` stays intact if the key body shares no eight-character run
 with it. Fragment comparison is case-sensitive. `Invalid PRIVATE KEY` becomes
 `Invalid********`: the shared run includes the space before `PRIVATE`.
 
