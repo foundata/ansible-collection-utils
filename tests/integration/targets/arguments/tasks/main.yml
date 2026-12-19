@@ -33,7 +33,7 @@
     that:
       - "__arguments_failure is ansible.builtin.failed"
       - "'items.extra' in __arguments_failure.msg"
-      - "__arguments_failure.names is not defined"
+      - "__arguments_failure.names is not ansible.builtin.defined"
       - "'SYNTHETIC-REFUSED-238a' not in (__arguments_failure | ansible.builtin.to_json)"
       - "'SYNTHETIC-ACCEPTED-fbe3' not in (__arguments_failure | ansible.builtin.to_json)"
       - "'_ansible_new_secrets' not in __arguments_failure"
