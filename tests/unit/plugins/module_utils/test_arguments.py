@@ -261,6 +261,7 @@ def run_module(
     def run(
         *,
         module_type: type[basic.AnsibleModule] = ArgumentModule,
+        spec: dict[str, Any] | None = None,
         tracebacks: bool = True,
         inject: bool = True,
         **values: Any,
@@ -286,7 +287,8 @@ def run_module(
         operated = False
         with pytest.raises(SystemExit) as exit_info:
             module = module_type(
-                argument_spec=specification(), supports_check_mode=True
+                argument_spec=specification() if spec is None else spec,
+                supports_check_mode=True,
             )
             if "extra" in (module.params.get("settings") or {}):
                 module.fail_json(
@@ -368,6 +370,41 @@ def test_core_acceptance_and_conversion_survive_the_walk(
         # the dictionary probe during no_log collection, before type checking.
         assert option in wrapped.args
         assert option in wrapped.result["msg"] or "dict" in wrapped.result["msg"]
+
+
+@pytest.mark.parametrize(
+    "text,child,valid",
+    [
+        ('child="{},name=second"', {"type": "dict", "options": {}}, False),
+        (
+            'child="{},name=second"',
+            {"type": "list", "elements": "dict", "options": {}},
+            False,
+        ),
+        ("child={},name=second", {"type": "dict", "options": {}}, True),
+        ('child="{},name=second"', {"type": "dict"}, True),
+        (
+            'sub="{},name=second"',
+            {"type": "dict", "options": {}, "aliases": ["sub"]},
+            True,
+        ),
+    ],
+)
+def test_list_text_preserves_recursive_whole_dictionary_check(
+    run_module: RunModule, text: str, child: dict[str, Any], valid: bool
+) -> None:
+    spec = specification()
+    spec["items"]["options"]["child"] = child
+    control = run_module(module_type=basic.AnsibleModule, spec=spec, items=text)
+    wrapped = run_module(spec=spec, items=text)
+    assert control.operated is wrapped.operated is valid
+    if valid:
+        for run in (control, wrapped):
+            first, second = run.args["items"]
+            assert first["child"] == {} and second["name"] == "second"
+    else:
+        assert control.result["failed"] and wrapped.result["failed"]
+        assert conceal_arguments({"items": text}, spec) == {"items": CONCEALED}
 
 
 @pytest.mark.parametrize("value", ["X", "Q7", "R8?"])

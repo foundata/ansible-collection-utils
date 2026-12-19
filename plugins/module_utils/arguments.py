@@ -55,6 +55,26 @@ def _dictionary(value: Any, options: dict[str, Any] | None) -> Any:
     return _walk(parsed, options, root=False)
 
 
+def _passes_dictionary_probe(value: Any, options: dict[str, Any]) -> bool:
+    # During no_log collection core treats both container types as one
+    # dictionary or a native list of them. Nested aliases are still unresolved.
+    for item in value if isinstance(value, list) else [value]:
+        parsed = _parse_dictionary(item)
+        if parsed is None:
+            return False
+        for name, option in options.items():
+            child = parsed.get(name)
+            nested = option.get("options")
+            if child is None or nested is None:
+                continue
+            if option.get("type") == "dict" or (
+                option.get("type") == "list" and option.get("elements") == "dict"
+            ):
+                if not _passes_dictionary_probe(child, nested):
+                    return False
+    return True
+
+
 def _dictionaries(value: Any, options: dict[str, Any]) -> Any:
     if isinstance(value, list):
         return [_dictionary(item, options) for item in value]
@@ -66,13 +86,13 @@ def _dictionaries(value: Any, options: dict[str, Any]) -> Any:
         return CONCEALED
     result = [_dictionary(item, options) for item in items]
     # Before splitting list text, core probes it as one dictionary when
-    # collecting no_log values. Splitting two concatenated JSON objects
-    # must not turn a refusal there into a valid list. A bad item already
+    # collecting no_log values. A quoted comma can make a child invalid
+    # only in that first parse. A bad item in the split list already
     # preserves the refusal and the positions of its valid siblings.
     if (
         len(items) > 1
         and all(isinstance(item, dict) for item in result)
-        and _parse_dictionary(value) is None
+        and not _passes_dictionary_probe(value, options)
     ):
         return CONCEALED
     return result
