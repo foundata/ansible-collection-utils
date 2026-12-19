@@ -1,0 +1,7 @@
+---
+minor_changes:
+  - >-
+    arguments - Add ``conceal_arguments`` and ``CONCEALED`` so modules can
+    replace unknown argument values and malformed containers before
+    ansible-core validates or logs the invocation. Option names remain
+    available for diagnostics.

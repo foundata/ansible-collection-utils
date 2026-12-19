@@ -40,6 +40,7 @@ newer where a module runs.
 ## Table of contents<a id="toc"></a>
 
 - [Included content](#content)
+  - [`arguments`](#arguments)
   - [`text`](#text)
   - [`errors`](#errors)
   - [`deadline`](#deadline)
@@ -67,6 +68,7 @@ interfaces. Names with a leading underscore are internal.
 
 |    Module     | Supported symbols |
 | ------------- | ----------------- |
+| `arguments`   | `conceal_arguments`, `CONCEALED` |
 | `text`        | `redact`, `DEFAULT_MESSAGE_LIMIT`, `MIN_FRAGMENT_LENGTH`, `REDACTION` |
 | `errors`      | `ApiError`, `TransportTimeout`, `ErrorSchema`, `FailsJson`, `fail_from`, `merge_error_codes`, `OUTCOMES`, `RESERVED_RESULT_KEYS` |
 | `deadline`    | `Deadline`, `ERROR_CODES`, `MAX_SECONDS` |
@@ -77,12 +79,76 @@ From 1.0.0 on, public signatures, exceptions, defaults, error codes and
 fragment options are versioned interfaces: a change that breaks them needs a
 new major version.
 
-A value that a module option can carry, such as the endpoint URL, a timeout,
-the certificate authority path, the deadline or a header value with a
-credential, fails as `ApiError` with category `argument`, so the module's catch
-boundary reports it like any other expected failure. A value only product code
-sets, such as the user agent, the body limit, the method or a header name,
-raises `ValueError` or `TypeError`: that is a programming error.
+The transport and deadline helpers raise `ApiError` with category `argument` for
+invalid module inputs such as an endpoint URL, a timeout, a certificate
+authority path, a deadline or a header value with a credential. The module can
+report these like any other expected failure. Invalid settings that only product
+code supplies, such as the user agent, body limit, method or header name, raise
+`ValueError` or `TypeError` as programming errors.
+
+
+### `arguments`<a id="arguments"></a>
+
+`conceal_arguments(params, argument_spec)` keeps refused values out of the
+invocation that ansible-core can log or return with a failure. For example, if a
+caller puts a password under an unknown `settings.password` key, core can still
+name the key in its error. The helper replaces just that value with `CONCEALED`
+(`VALUE_SPECIFIED_IN_NO_LOG_PARAMETER`). Equal public text elsewhere stays
+intact.
+
+Call the helper once in the product's local `AnsibleModule` subclass, as in the
+[product module example](#usage). In `_load_params`, call
+`super()._load_params()`, remove only the private inputs supplied by the
+module's own action, then assign
+`self.params = conceal_arguments(self.params, self.argument_spec)`. Finish any
+product-specific preparation before returning. Core can then validate, register
+declared secrets and log the invocation. If a local refusal needs an initialized
+module, record the failure privately and report it after construction, before
+starting work.
+
+Supply decoded JSON arguments with string option names and a trusted, valid core
+specification. Use unambiguous aliases and reserve controller names at the root.
+If `params` or `argument_spec` is not a dictionary, the helper raises
+`TypeError` with a fixed message. Invalid specifications and custom Python
+protocols are outside the contract.
+
+- Only root names with the exact `_ansible_` prefix and a suffix in the running
+  core's `PASS_VARS` bypass lookup. At each level, exact names take precedence
+  over aliases. The helper preserves the supplied spelling and replaces an
+  unknown value in full, even a short string, null or an entire subtree. Names
+  remain visible. Never put secrets in keys.
+- For a dictionary without suboptions, the helper checks the shape with core's
+  `check_type_dict` and keeps valid input as supplied, including dictionary
+  text. With `options` present, even `{}`, it parses dictionary text and walks
+  the supplied keys against those suboptions. Nested keys have no controller
+  privileges. A malformed dictionary becomes `CONCEALED`.
+- For a list of dictionaries with suboptions, the helper uses core's
+  `check_type_list` for text, then walks each dictionary or dictionary string in
+  order. It replaces a bad item in its own position and a malformed outer
+  container as a whole. Splitting text cannot bypass core's initial dictionary
+  check on the whole string. Core may drop invalid items during validation.
+- Declared nulls, false, zero, empty values and omissions stay distinct. Other
+  known values pass through, including raw data, public choice errors and lists
+  without suboptions. Core handles defaults, required options, type and choice
+  errors, alias conflicts and dependencies.
+
+The helper treats `TypeError` and `ValueError` from core's conversions as shape
+errors and discards the exception text. The returned root and every walked
+dictionary and list are new. Neither input changes. Copy untouched values such
+as open maps before editing them in place. The helper retains no request state,
+registers no secrets and performs no logging, reporting or I/O.
+
+`CONCEALED` is an ordinary string. A public value can equal the marker. Decide
+refusals from the unknown name, failed shape check or private failure flag. If
+the controller tells core to ignore unknown options, the module must still
+reject any names its own rules forbid.
+
+Keep `no_log=True` on declared secrets, including nested leaves and
+secret-bearing open maps. Set `no_log=False` on public options with
+sensitive-looking names. The product still checks open data and misplaced
+secrets in known public fields. The helper cannot protect failures before
+decoding or sanitize responses. Use [`text.redact`](#text) with all request
+secrets for product messages.
 
 
 ### `text`<a id="text"></a>
@@ -516,7 +582,7 @@ below the next major version:
 
 ```yaml
 dependencies:
-  "foundata.utils": ">=2.1.0,<3.0.0"
+  "foundata.utils": ">=2.2.0,<3.0.0"
 ```
 
 `ansible-galaxy collection install` then installs `foundata.utils` together
@@ -539,6 +605,9 @@ from ansible_collections.foundata.utils.plugins.module_utils import (
 )
 from ansible_collections.foundata.utils.plugins.module_utils import (
     http_client as http_util,
+)
+from ansible_collections.foundata.utils.plugins.module_utils.arguments import (
+    conceal_arguments,
 )
 from ansible_collections.foundata.utils.plugins.module_utils.deadline import Deadline
 from ansible_collections.foundata.utils.plugins.module_utils.errors import (
@@ -572,6 +641,14 @@ SCHEMA = ErrorSchema(
         "product_message": lambda value: redact(value, [module.params["api_key"]]),
     },
 )
+
+
+class ArgumentModule(AnsibleModule):
+    """Conceal refused input before core validates or logs the invocation."""
+
+    def _load_params(self) -> None:
+        super()._load_params()
+        self.params = conceal_arguments(self.params, self.argument_spec)
 
 
 class ProductError(ApiError):
@@ -675,7 +752,7 @@ class Client:
 spec = http_util.http_argument_spec()
 spec["api_key"] = {"type": "str", "required": True, "no_log": True}
 spec["name"] = {"type": "str", "required": True}
-module = AnsibleModule(argument_spec=spec, supports_check_mode=True)
+module = ArgumentModule(argument_spec=spec, supports_check_mode=True)
 attempts = 0
 try:
     client = Client(module.params)

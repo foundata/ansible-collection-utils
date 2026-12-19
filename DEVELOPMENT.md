@@ -138,9 +138,11 @@ trickled, redirected, oversized, compressed, short and malformed responses and
 TLS with a certificate that `openssl` generates per run; a fake opener raises
 every exception type of `open_url`. The `errors` tests run a real
 `AnsibleModule` with a synthetic secret, with traceback capture from 2.19 on,
-beside a control that shows the leak without `exception=None`. The integration
-targets drive test-only consumer modules through real tasks; `exec` needs GNU
-coreutils. None of these tests qualifies a product.
+beside a control that shows the leak without `exception=None`. The `arguments`
+tests compare validation with and without concealment, capture invocation logs
+and check raw results, secret registrations and controller masking separately.
+The integration targets drive test-only consumer modules through real tasks. The
+`exec` target needs GNU coreutils. None of these tests qualifies a product.
 
 ## Boundaries<a id="boundaries"></a>
 
@@ -164,6 +166,7 @@ them as backports. A plugin-only collection differs from the render:
 `foundata.utils` owns product-independent mechanics and nothing else:
 
 ```text
+plugins/module_utils/arguments.py     concealment of refused argument values
 plugins/module_utils/errors.py        exception base, error schema, safe failure
 plugins/module_utils/deadline.py      one monotonic budget per operation
 plugins/module_utils/http_client.py   bounded byte transport over open_url
@@ -174,9 +177,10 @@ tests/unit/plugins/module_utils/      unit tests and a loopback server
 tests/integration/targets/            test-only consumer modules and a server process
 ```
 
-`http_client` and `exec` import `deadline` and `errors` but not each other, so a
-module payload carries only what it uses. What a product decides is
-product-owned and stays in the consumer; the README's introduction lists it.
+`http_client` and `exec` import `deadline` and `errors` independently, so a
+module payload carries only what it uses. [`arguments`](./README.md#arguments)
+walks the core argument specification. Each product owns its module subclass,
+action metadata, checks inside open data, request secrets and refusal messages.
 
 Each helper is published with at least one product consumer that passed its
 installed-artifact acceptance with it. A second consumer shows that an
@@ -187,6 +191,10 @@ interface is general rather than one product's shape:
   second consumer.
 - `exec` and the `foundata.utils.exec` fragment serve `foundata.zammad`. They
   wait for `foundata.nextcloud` and its `occ` commands as the second consumer.
+- Qualification of `arguments` is pending. Start with `foundata.zammad` and
+  `foundata.opnsense` as the first two consumers. Include `foundata.bootimus`,
+  `foundata.nextcloud` and `foundata.zfs` in the archive checks. Each candidate
+  must actually call `conceal_arguments` from its loader to qualify the helper.
 
 ## Changing a helper<a id="helper-changes"></a>
 
