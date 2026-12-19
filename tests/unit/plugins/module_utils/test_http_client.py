@@ -1506,6 +1506,13 @@ def test_wire_lengths_http_client_would_misread_fail_after_the_write(
     # A real socket: the server accepts the write, then declares a length the
     # transport must not trust. The caller sees an ApiError it can reconcile.
     def handler(conn: socket.socket, request: bytes) -> None:
+        # Consume the POST before the server tests for EOF on this connection.
+        body = request.partition(b"\r\n\r\n")[2]
+        while len(body) < 2:
+            piece = conn.recv(2 - len(body))
+            if not piece:
+                return
+            body += piece
         send_all(
             conn,
             f"HTTP/1.1 {status} Created\r\nContent-Length: {value}\r\n"
@@ -1517,8 +1524,15 @@ def test_wire_lengths_http_client_would_misread_fail_after_the_write(
         client_for(instance).request(
             "POST", "/items", deadline=Deadline(5), headers=NO_HEADERS, body=b"{}"
         )
-    assert excinfo.value.code in {"http_protocol", "body_too_large"}
+    error = excinfo.value
+    assert (error.category, error.code) == ("transport", "http_protocol")
+    assert error.status is None
+    assert error.__cause__ is None
+    # Older parsers swallow the conversion error and return the headers.
+    assert error.__context__ is None or error.__suppress_context__
+    assert instance.wait_closed()
     assert len(instance.requests) == 1
+    assert instance.requests[0].startswith(b"POST /items ")
 
 
 @pytest.mark.parametrize("expire_at", ["before", "after"])

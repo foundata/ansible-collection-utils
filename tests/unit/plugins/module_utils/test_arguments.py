@@ -17,11 +17,15 @@ from typing import Any
 import pytest
 from ansible.module_utils import basic
 from ansible.module_utils.common import warnings
+from ansible.module_utils.common.arg_spec import ArgumentSpecValidator
 from ansible.module_utils.common.parameters import PASS_VARS
 
 from ansible_collections.foundata.utils.plugins.module_utils.arguments import (
     CONCEALED,
     conceal_arguments,
+)
+from ansible_collections.foundata.utils.tests.integration.targets.arguments.library import (
+    arguments_probe,
 )
 
 secrets: ModuleType | None
@@ -136,6 +140,13 @@ def test_open_and_unstructured_values_keep_their_representation() -> None:
     assert isinstance(result["count"], int) and not isinstance(result["count"], bool)
     assert conceal_arguments({"items": "name=a,bad,name=b"}, spec) == {
         "items": [{"name": "a"}, CONCEALED, {"name": "b"}]
+    }
+
+
+def test_empty_list_item_schema_conceals_every_value() -> None:
+    spec = {"items": {"type": "list", "elements": "dict", "options": {}}}
+    assert conceal_arguments({"items": [{"x": 1}]}, spec) == {
+        "items": [{"x": CONCEALED}]
     }
 
 
@@ -261,6 +272,7 @@ def run_module(
     def run(
         *,
         module_type: type[basic.AnsibleModule] = ArgumentModule,
+        entry_point: Callable[[], None] | None = None,
         spec: dict[str, Any] | None = None,
         required_if: list[list[Any]] | None = None,
         tracebacks: bool = True,
@@ -287,6 +299,9 @@ def run_module(
             monkeypatch.setattr(basic, "_ANSIBLE_PROFILE", "legacy")
         operated = False
         with pytest.raises(SystemExit) as exit_info:
+            if entry_point is not None:
+                entry_point()
+                pytest.fail("The probe returned without a module result")
             module = module_type(
                 argument_spec=specification() if spec is None else spec,
                 required_if=required_if,
@@ -323,6 +338,8 @@ def run_module(
 @pytest.mark.parametrize(
     "option,value,valid",
     [
+        ("public", {"label": "blue"}, True),
+        ("public", CONCEALED, True),
         ("free", None, True),
         ("free", {"unknown": None}, True),
         ("free", "a=one,b=two", True),
@@ -381,6 +398,11 @@ def test_core_acceptance_and_conversion_survive_the_walk(
         (
             'child="{},name=second"',
             {"type": "list", "elements": "dict", "options": {}},
+            False,
+        ),
+        (
+            """child='inner="{},name=second"'""",
+            {"type": "dict", "options": {"inner": {"type": "dict", "options": {}}}},
             False,
         ),
         ("child={},name=second", {"type": "dict", "options": {}}, True),
@@ -516,6 +538,77 @@ def test_short_unknown_values_leave_the_offending_names(
     assert run.args["settings"]["_ansible_check_mode"] == CONCEALED
     assert run.args["items"][0]["extra"] == CONCEALED
     assert run.args["items"][0]["name"] == "kept"
+
+
+@pytest.mark.parametrize("skip_walk", [False, True])
+def test_probe_checks_fixed_field_before_registration(
+    run_module: RunModule, monkeypatch: pytest.MonkeyPatch, skip_walk: bool
+) -> None:
+    accepted, refused = marker(), marker()
+    if skip_walk:
+        monkeypatch.setattr(
+            arguments_probe, "conceal_arguments", lambda params, spec: params
+        )
+    run = run_module(
+        entry_point=arguments_probe.main,
+        items=[{"name": "first", "extra": refused}],
+        token=accepted,
+    )
+    assert run.result["failed"] and "names" not in run.result
+    assert "Invoked" not in run.log
+    if skip_walk:
+        assert "Probe field was left visible" in run.result["msg"]
+        assert run.args == {}
+        run.check_privacy(accepted, refused)
+    else:
+        assert "items.extra" in run.result["msg"]
+        assert run.args["items"][0]["extra"] == CONCEALED
+        run.check_privacy(refused, accepted=accepted)
+
+
+@pytest.mark.parametrize("form", ["native", "fields", "json"])
+def test_open_secret_map_keeps_core_conversion_and_registration(form: str) -> None:
+    value = marker()
+    native = {"mode": value}
+    supplied = {
+        "native": native,
+        "fields": f"mode={value}",
+        "json": json.dumps(native),
+    }[form]
+    spec = specification()
+    params = {"private": supplied}
+    wrapped = conceal_arguments(params, spec)
+    assert wrapped == params
+    validator = ArgumentSpecValidator(spec)
+    for candidate in (params, wrapped):
+        result = validator.validate(candidate)
+        assert not result.error_messages
+        assert result.validated_parameters["private"] == native
+        assert result._no_log_values == {
+            supplied if isinstance(supplied, str) else value
+        }
+
+
+@pytest.mark.parametrize("leaf", [False, True])
+@pytest.mark.parametrize("ignore_unknown", [False, True])
+def test_declared_secret_is_protected_without_a_secret_parent(
+    run_module: RunModule, leaf: bool, ignore_unknown: bool
+) -> None:
+    accepted, refused = marker(), marker()
+    spec = specification()
+    options = spec["settings"]["options"] if leaf else spec
+    options["token"] = {"type": "str", "no_log": True}
+    values = {"token": accepted}
+    run = run_module(
+        spec=spec,
+        extra=refused,
+        _ansible_ignore_unknown_opts=ignore_unknown,
+        **({"settings": values} if leaf else values),
+    )
+    assert run.operated is ignore_unknown
+    assert ("Invoked" in run.log) is ignore_unknown
+    assert run.args["extra"] == CONCEALED
+    run.check_privacy(refused, accepted=accepted)
 
 
 @pytest.mark.parametrize("value", ["X", "Q7", "R8?", 7])

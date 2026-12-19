@@ -51,6 +51,7 @@ names:
 from ansible.module_utils.basic import AnsibleModule
 
 from ansible_collections.foundata.utils.plugins.module_utils.arguments import (
+    CONCEALED,
     conceal_arguments,
 )
 
@@ -58,7 +59,22 @@ from ansible_collections.foundata.utils.plugins.module_utils.arguments import (
 class ArgumentModule(AnsibleModule):
     def _load_params(self) -> None:
         super()._load_params()
+        items = self.params.get("items")
+        check_extra = (
+            isinstance(items, list)
+            and bool(items)
+            and isinstance(items[0], dict)
+            and "extra" in items[0]
+        )
         self.params = conceal_arguments(self.params, self.argument_spec)
+        # Registration can strip invocation. Check the probe's fixed field
+        # here and keep both inputs out of the failure before registration.
+        if check_extra and self.params["items"][0].get("extra") != CONCEALED:
+            self.params = {}
+            self.fail_json(
+                msg="Probe field was left visible. Check the argument loader.",
+                exception=None,
+            )
 
 
 def main() -> None:

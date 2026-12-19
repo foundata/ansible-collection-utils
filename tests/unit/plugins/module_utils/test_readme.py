@@ -4,14 +4,23 @@
 
 from __future__ import annotations
 
+import importlib
 import json
+import socket
 from pathlib import Path
 from typing import Any
 
 import pytest
 from ansible.module_utils import basic
+from ansible.module_utils.common.parameters import PASS_VARS
 
 from ansible_collections.foundata.utils.plugins.module_utils import http_client
+from ansible_collections.foundata.utils.plugins.module_utils.arguments import CONCEALED
+from ansible_collections.foundata.utils.tests.unit.plugins.module_utils.loopback_server import (
+    LoopbackServer,
+    response_bytes,
+    send_all,
+)
 
 INPUT_SECRET = "SYNTHETIC-INPUT-SECRET-129e"
 RETURNED_SECRET = "UNKNOWN-RETURNED-SECRET-b912"
@@ -21,7 +30,7 @@ README = Path(__file__).resolve().parents[4] / "README.md"
 def run_example(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    responses: list[Any],
+    responses: list[Any] | None,
     **options: Any,
 ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
     params = {
@@ -40,11 +49,14 @@ def run_example(
         monkeypatch.setattr(basic, "_ANSIBLE_PROFILE", "legacy")
     monkeypatch.setattr(basic.AnsibleModule, "_log_invocation", lambda self: None)
     calls: list[tuple[str, str]] = []
+    real_request = http_client.HttpClient.request
 
     def request(
         self: http_client.HttpClient, method: str, path: str, **kwargs: Any
     ) -> http_client.HttpResponse:
         calls.append((method, path))
+        if responses is None:
+            return real_request(self, method, path, **kwargs)
         document = responses.pop(0)
         if isinstance(document, Exception):
             raise document
@@ -64,9 +76,28 @@ def run_example(
     result = json.loads(capsys.readouterr().out)
     new_secrets = result.pop("_ansible_new_secrets", None)
     assert new_secrets is None or new_secrets == [INPUT_SECRET]
-    assert INPUT_SECRET not in json.dumps(result)
+    visible = json.dumps(result)
+    if options.get("_ansible_inject_invocation"):
+        # Cores with forced invocation leave the declared key for the
+        # controller to mask. Check the refused input on the raw result.
+        visible = importlib.import_module("ansible.module_utils.secrets").mask_secrets(
+            visible
+        )
+    assert INPUT_SECRET not in visible
     assert RETURNED_SECRET not in json.dumps(result)
     return result, calls
+
+
+def test_example_conceals_unknown_argument_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    options: dict[str, Any] = {"extra": RETURNED_SECRET}
+    if "inject_invocation" in PASS_VARS:
+        options["_ansible_inject_invocation"] = True
+    result, calls = run_example(monkeypatch, capsys, [], **options)
+    assert result["failed"] and "extra" in result["msg"]
+    assert result["invocation"]["module_args"]["extra"] == CONCEALED
+    assert not calls
 
 
 @pytest.mark.parametrize("mode", ["unchanged", "changed", "check"])
@@ -139,3 +170,33 @@ def test_example_retains_attempt_through_parsing_and_readback(
         "invalid_json" if stage == "write" else "invalid_item"
     )
     assert [method for method, path in calls].count("POST") == 1
+
+
+def test_example_reports_unknown_after_overlong_write_response(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def handler(conn: socket.socket, request: bytes) -> None:
+        if request.startswith(b"GET "):
+            send_all(conn, response_bytes(200, b'{"name":"web","enabled":false}'))
+        else:
+            send_all(
+                conn,
+                response_bytes(
+                    201,
+                    headers={"Content-Length": "1" + "0" * 4300},
+                    content_length=False,
+                ),
+            )
+
+    with LoopbackServer(handler) as server:
+        result, calls = run_example(
+            monkeypatch, capsys, None, api_url=server.url, use_proxy=False
+        )
+    assert result["failed"] and result["changed"] and result["outcome"] == "unknown"
+    assert (result["error_category"], result["error_code"]) == (
+        "transport",
+        "http_protocol",
+    )
+    assert result["http_status"] is None
+    assert [method for method, _path in calls] == ["GET", "POST"]
+    assert len(server.requests) == 2
