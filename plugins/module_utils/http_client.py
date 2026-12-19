@@ -29,12 +29,12 @@ import math
 import os
 import re
 import socket
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from http.client import HTTPException
 from http.client import HTTPResponse as StdlibHTTPResponse
 from ssl import SSLCertVerificationError
-from traceback import walk_tb
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlsplit
@@ -246,12 +246,7 @@ class HttpClient:
                 # same bounds so that a product parser can derive a diagnostic.
                 response = error
             except ValueError as error:
-                # Python 3.14.11 lets int(Content-Length) fail in begin() before
-                # open_url returns. Preserve ValueError from request setup.
-                if not any(
-                    frame.f_code is StdlibHTTPResponse.begin.__code__
-                    for frame, _lineno in walk_tb(error.__traceback__)
-                ):
+                if not _is_length_overflow(error):
                     raise
                 raise ApiError(
                     "Invalid HTTP response headers",
@@ -503,6 +498,26 @@ def _parse_base_url(base_url: str) -> tuple[str, str]:
         )
     base_path = parts.path.rstrip("/")
     return f"{parts.scheme}://{parts.netloc}{base_path}", base_path
+
+
+def _is_length_overflow(error: ValueError) -> bool:
+    # Python 3.14.11 lets int(length) fail before open_url returns. A reader
+    # can also raise ValueError under begin(), so check the origin and operand.
+    trace = error.__traceback__
+    if trace is None:
+        return False
+    while trace.tb_next is not None:
+        trace = trace.tb_next
+    if trace.tb_frame.f_code is not StdlibHTTPResponse.begin.__code__:
+        return False
+    length = trace.tb_frame.f_locals.get("length")
+    limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
+    return (
+        isinstance(length, str)
+        and 0 < limit < len(length)
+        and length.isascii()
+        and length.isdecimal()
+    )
 
 
 def _declared_length(raw_headers: Any, limit: int) -> int | None:

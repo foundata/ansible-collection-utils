@@ -20,8 +20,10 @@ from collections.abc import Callable, Iterator
 from email.message import Message
 from email.parser import BytesParser
 from http.client import HTTPException
+from http.client import HTTPResponse as StdlibHTTPResponse
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 
@@ -496,6 +498,31 @@ def test_opening_value_error_outside_response_parsing_propagates(
     with pytest.raises(ValueError) as caught:
         client.request("GET", "/", deadline=Deadline(5), headers=NO_HEADERS)
     assert caught.value is error
+
+
+def test_reader_value_error_inside_response_parsing_propagates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = ValueError("Invalid reader configuration")
+
+    class Reader(io.BytesIO):
+        def readline(self, size: int | None = -1, /) -> bytes:
+            raise error
+
+    stream = Reader(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+    sock = Mock(spec=socket.socket)
+    sock.makefile.return_value = stream
+
+    def opening(*args: Any, **kwargs: Any) -> None:
+        with StdlibHTTPResponse(sock) as response:
+            response.begin()
+
+    monkeypatch.setattr(http_module, "open_url", opening)
+    client = HttpClient("https://host", user_agent=AGENT)
+    with pytest.raises(ValueError) as caught:
+        client.request("GET", "/", deadline=Deadline(5), headers=NO_HEADERS)
+    assert caught.value is error
+    assert stream.closed
 
 
 @pytest.mark.parametrize(
