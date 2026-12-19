@@ -44,15 +44,20 @@ def _parse_dictionary(value: Any) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _dictionary(value: Any, options: dict[str, Any] | None) -> Any:
+def _dictionary(
+    value: Any, options: dict[str, Any] | None, *, keep_text: bool
+) -> tuple[Any, bool]:
     parsed = _parse_dictionary(value)
     if parsed is None:
-        return CONCEALED
+        return CONCEALED, True
     # An open map keeps its original representation for product validation.
     # An empty suboption spec declares no legal keys.
     if options is None:
-        return value
-    return _walk(parsed, options, root=False)
+        return value, False
+    result, replaced = _walk(parsed, options, root=False)
+    if keep_text and isinstance(value, str) and not replaced:
+        return value, False
+    return result, replaced
 
 
 def _passes_dictionary_probe(value: Any, options: dict[str, Any]) -> bool:
@@ -75,16 +80,25 @@ def _passes_dictionary_probe(value: Any, options: dict[str, Any]) -> bool:
     return True
 
 
-def _dictionaries(value: Any, options: dict[str, Any]) -> Any:
-    if isinstance(value, list):
-        return [_dictionary(item, options) for item in value]
-    if not isinstance(value, str):
-        return CONCEALED
+def _dictionaries(
+    value: Any, options: dict[str, Any], *, keep_text: bool
+) -> tuple[Any, bool]:
+    if not isinstance(value, (list, str)):
+        return CONCEALED, True
     try:
         items = check_type_list(value)
     except (TypeError, ValueError):
-        return CONCEALED
-    result = [_dictionary(item, options) for item in items]
+        return CONCEALED, True
+    result = []
+    replaced = False
+    for item in items:
+        walked, changed = _dictionary(
+            item, options, keep_text=keep_text and isinstance(value, list)
+        )
+        result.append(walked)
+        replaced |= changed
+    if isinstance(value, list):
+        return result, replaced
     # Before splitting list text, core probes it as one dictionary when
     # collecting no_log values. A quoted comma can make a child invalid
     # only in that first parse. A bad item in the split list already
@@ -94,51 +108,63 @@ def _dictionaries(value: Any, options: dict[str, Any]) -> Any:
         and all(isinstance(item, dict) for item in result)
         and not _passes_dictionary_probe(value, options)
     ):
-        return CONCEALED
-    return result
+        return CONCEALED, True
+    if keep_text and not replaced:
+        return value, False
+    return result, replaced
 
 
-def _known(value: Any, option: dict[str, Any]) -> Any:
+def _known(value: Any, option: dict[str, Any], *, keep_text: bool) -> tuple[Any, bool]:
     if value is None:
-        return None
+        return None, False
     options = option.get("options")
     if option.get("type") == "dict":
-        result = _dictionary(value, options)
+        result, replaced = _dictionary(value, options, keep_text=keep_text)
         if (
             options is not None
+            and replaced
             and not isinstance(result, dict)
             and any("fallback" in child for child in options.values())
         ):
             # Core applies child fallbacks before checking the parent type.
             # An empty list still fails dict conversion but has no elements
             # for set_fallbacks to assign to.
-            return []
-        return result
+            return [], True
+        return result, replaced
     if (
         option.get("type") == "list"
         and option.get("elements") == "dict"
         and options is not None
     ):
-        return _dictionaries(value, options)
-    return value
+        return _dictionaries(value, options, keep_text=keep_text)
+    return value, False
 
 
 def _walk(
     params: dict[str, Any], spec: dict[str, Any], *, root: bool
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], bool]:
+    # Core compares a parent in required_if before converting its children.
+    # Keep untouched nested text until then. Track replacements explicitly
+    # since a supplied value can equal the marker.
     aliases = {
         alias: option
         for option in spec.values()
         for alias in option.get("aliases") or ()
     }
     result = {}
+    replaced = False
     for name, value in params.items():
         if root and name.startswith(_PREFIX) and name[len(_PREFIX) :] in PASS_VARS:
             result[name] = value
             continue
         option = spec.get(name, aliases.get(name))
-        result[name] = CONCEALED if option is None else _known(value, option)
-    return result
+        if option is None:
+            result[name] = CONCEALED
+            replaced = True
+        else:
+            result[name], changed = _known(value, option, keep_text=not root)
+            replaced |= changed
+    return result, replaced
 
 
 def conceal_arguments(
@@ -178,4 +204,5 @@ def conceal_arguments(
         raise TypeError("params must be a dictionary")
     if not isinstance(argument_spec, dict):
         raise TypeError("argument_spec must be a dictionary")
-    return _walk(params, argument_spec, root=True)
+    result, _replaced = _walk(params, argument_spec, root=True)
+    return result

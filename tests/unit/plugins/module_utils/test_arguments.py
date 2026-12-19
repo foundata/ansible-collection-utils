@@ -262,6 +262,7 @@ def run_module(
         *,
         module_type: type[basic.AnsibleModule] = ArgumentModule,
         spec: dict[str, Any] | None = None,
+        required_if: list[list[Any]] | None = None,
         tracebacks: bool = True,
         inject: bool = True,
         **values: Any,
@@ -288,6 +289,7 @@ def run_module(
         with pytest.raises(SystemExit) as exit_info:
             module = module_type(
                 argument_spec=specification() if spec is None else spec,
+                required_if=required_if,
                 supports_check_mode=True,
             )
             if "extra" in (module.params.get("settings") or {}):
@@ -402,6 +404,7 @@ def test_list_text_preserves_recursive_whole_dictionary_check(
         for run in (control, wrapped):
             first, second = run.args["items"]
             assert first["child"] == {} and second["name"] == "second"
+        assert wrapped.args == control.args
     else:
         assert control.result["failed"] and wrapped.result["failed"]
         assert conceal_arguments({"items": text}, spec) == {"items": CONCEALED}
@@ -438,6 +441,55 @@ def test_bad_dictionary_with_child_fallback_fails_without_changing_spec(
         assert wrapped.args == control.args
         assert wrapped.args["settings"]["mode"] == expected
     assert spec == original
+
+
+@pytest.mark.parametrize(
+    "child,comparison,valid",
+    [
+        ("mode=on", {"mode": "on"}, True),
+        ("mode=on", "mode=on", False),
+        ({"mode": "on"}, {"mode": "on"}, False),
+        ({"mode": "on"}, "mode=on", True),
+    ],
+)
+def test_parent_dependency_sees_original_child(
+    run_module: RunModule, child: Any, comparison: Any, valid: bool
+) -> None:
+    spec = specification()
+    spec["settings"]["options"]["child"] = {
+        "type": "dict",
+        "options": {"mode": {"type": "str"}},
+    }
+    spec["confirm"] = {"type": "bool"}
+    params = {
+        "spec": spec,
+        "settings": {"child": child},
+        "required_if": [["settings", {"child": comparison}, ["confirm"]]],
+    }
+    control = run_module(module_type=basic.AnsibleModule, **params)
+    wrapped = run_module(**params)
+    assert control.operated is wrapped.operated is valid
+    assert wrapped.args == control.args
+    if not valid:
+        assert wrapped.result["failed"] and "confirm" in wrapped.result["msg"]
+
+
+@pytest.mark.parametrize("items", ["name=a,name=b", ["name=a", "name=b"]])
+def test_nested_list_text_survives_only_where_nothing_was_concealed(
+    run_module: RunModule, items: Any
+) -> None:
+    spec = specification()
+    spec["settings"]["options"]["records"] = spec["items"]
+    params = {"settings": {"records": items}}
+    assert conceal_arguments(params, spec) == params
+    refused = marker()
+    # A duplicate key can leave the literal marker as the parsed value.
+    # Restoring the original text would also restore the earlier value.
+    text = f"extra={refused} extra={CONCEALED}"
+    wrapped = run_module(spec=spec, settings={"records": items, "inner": text})
+    assert wrapped.result["failed"]
+    assert wrapped.args["settings"]["inner"] == {"extra": CONCEALED}
+    wrapped.check_privacy(refused)
 
 
 @pytest.mark.parametrize("value", ["X", "Q7", "R8?"])
