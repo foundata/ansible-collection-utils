@@ -1,0 +1,7 @@
+---
+bugfixes:
+  - >-
+    http_client - ``HttpClient.request()`` now raises ``ApiError`` with code
+    ``http_protocol`` when Python rejects a response's ``Content-Length`` for
+    exceeding its integer conversion limit. On Python 3.14.11 this could
+    raise an uncaught ``ValueError`` even after the server accepted a write.

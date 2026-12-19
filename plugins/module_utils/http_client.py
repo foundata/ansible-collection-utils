@@ -32,7 +32,9 @@ import socket
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from http.client import HTTPException
+from http.client import HTTPResponse as StdlibHTTPResponse
 from ssl import SSLCertVerificationError
+from traceback import walk_tb
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlsplit
@@ -243,6 +245,19 @@ class HttpClient:
                 # The error carries the response; its body is read under the
                 # same bounds so that a product parser can derive a diagnostic.
                 response = error
+            except ValueError as error:
+                # Python 3.14.11 lets int(Content-Length) fail in begin() before
+                # open_url returns. Preserve ValueError from request setup.
+                if not any(
+                    frame.f_code is StdlibHTTPResponse.begin.__code__
+                    for frame, _lineno in walk_tb(error.__traceback__)
+                ):
+                    raise
+                raise ApiError(
+                    "Invalid HTTP response headers",
+                    category="transport",
+                    code="http_protocol",
+                ) from None
             raw_headers = getattr(response, "headers", None)
             response_headers = _header_mapping(raw_headers)
             encodings = response_headers.get("content-encoding", "identity").split(",")
@@ -494,14 +509,12 @@ def _declared_length(raw_headers: Any, limit: int) -> int | None:
     """Return the declared ``Content-Length``, or ``None`` when there is none.
 
     Only ASCII digits form a length (``1*DIGIT``, RFC 9110 section 8.6).
-    ``http.client`` frames the body with ``int()``, which also accepts a sign,
-    underscores and other decimal digits, so any other present value is a
-    framing failure, not an absent header (RFC 9112 section 6.3). Repeated
-    fields and comma lists are refused even when their values agree. A value
-    with more digits than ``limit``, including leading zeros, is a framing
-    failure before conversion: ``http.client`` treats a length it cannot
-    convert, such as one beyond Python's integer string conversion limit, as
-    absent and reads to the end of the connection.
+    Refuse all other values as framing failures (RFC 9112 section 6.3),
+    including repeated fields and comma lists even when their values agree.
+    Check the digit count against ``limit`` before conversion, counting leading
+    zeros. Older ``http.client`` versions accept plus signs and underscores
+    and treat conversion failures as absent lengths. If the parser raises
+    during header processing, ``request`` handles the failure before we get here.
     """
     values = raw_headers.get_all("Content-Length", []) if raw_headers else []
     if not values:

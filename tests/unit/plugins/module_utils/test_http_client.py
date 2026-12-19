@@ -487,6 +487,17 @@ def test_opening_failures_are_translated(
     assert SECRET not in str(excinfo.value) + repr(excinfo.value)
 
 
+def test_opening_value_error_outside_response_parsing_propagates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = ValueError("Invalid request header")
+    monkeypatch.setattr(http_module, "open_url", raising(error))
+    client = HttpClient("https://host", user_agent=AGENT)
+    with pytest.raises(ValueError) as caught:
+        client.request("GET", "/", deadline=Deadline(5), headers=NO_HEADERS)
+    assert caught.value is error
+
+
 @pytest.mark.parametrize(
     ("raised", "expected"),
     [
@@ -1374,6 +1385,28 @@ def test_wire_padded_lengths(
     else:
         response = client.request("GET", "/", deadline=Deadline(1), headers={})
         assert response.body == body
+    assert instance.wait_closed()
+
+
+def test_wire_get_length_one_digit_over_the_default_integer_limit(
+    server: Callable[..., LoopbackServer],
+) -> None:
+    def handler(conn: socket.socket, request: bytes) -> None:
+        length = "1" + "0" * 4300
+        send_all(
+            conn,
+            response_bytes(
+                200, headers={"Content-Length": length}, content_length=False
+            ),
+        )
+
+    instance = server(handler)
+    with pytest.raises(ApiError) as caught:
+        client_for(instance).request(
+            "GET", "/", deadline=Deadline(5), headers=NO_HEADERS
+        )
+    assert (caught.value.category, caught.value.code) == ("transport", "http_protocol")
+    assert caught.value.status is None
     assert instance.wait_closed()
 
 
