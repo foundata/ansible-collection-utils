@@ -1,0 +1,546 @@
+# SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Check concealment before and through core validation and invocation logging."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import uuid
+from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+from ansible.module_utils import basic
+from ansible.module_utils.common import warnings
+from ansible.module_utils.common.parameters import PASS_VARS
+
+from ansible_collections.foundata.utils.plugins.module_utils.arguments import (
+    CONCEALED,
+    conceal_arguments,
+)
+
+secrets: ModuleType | None
+try:
+    secrets = importlib.import_module("ansible.module_utils.secrets")
+except ModuleNotFoundError:
+    secrets = None
+
+
+def specification() -> dict[str, Any]:
+    return {
+        "public": {"type": "str", "aliases": ["title"]},
+        "state": {"type": "str", "choices": ["present", "absent"]},
+        "settings": {
+            "type": "dict",
+            "aliases": ["config"],
+            "options": {
+                "label": {"type": "str", "aliases": ["name"]},
+                "inner": {"type": "dict", "options": {}},
+            },
+        },
+        "items": {
+            "type": "list",
+            "elements": "dict",
+            "options": {"name": {"type": "str", "aliases": ["label"]}},
+        },
+        "free": {"type": "dict"},
+        "private": {"type": "dict", "no_log": True},
+        "secrets": {
+            "type": "dict",
+            "no_log": True,
+            "options": {"token": {"type": "str", "no_log": True}},
+        },
+    }
+
+
+def test_walk_preserves_spelling_order_and_controller_scope() -> None:
+    assert CONCEALED == "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER"
+    params: dict[str, Any] = {
+        "_ansible_check_mode": True,
+        "_ansible_unknown": {"token": "private"},
+        "title": CONCEALED,
+        "public": "kept",
+        "extra": [{"nested": "private"}],
+        "settings": {"label": "blue", "inner": {"extra": None}},
+        "config": "name=red,_ansible_check_mode=private",
+        "items": [
+            {"name": "one", "extra": "private"},
+            "label=two,extra=private",
+            7,
+            None,
+            ["private"],
+            {"name": "three"},
+        ],
+    }
+    spec = specification()
+    original = deepcopy((params, spec))
+    result = conceal_arguments(params, spec)
+    assert result == {
+        "_ansible_check_mode": True,
+        "_ansible_unknown": CONCEALED,
+        "title": CONCEALED,
+        "public": "kept",
+        "extra": CONCEALED,
+        "settings": {"label": "blue", "inner": {"extra": CONCEALED}},
+        "config": {"name": "red", "_ansible_check_mode": CONCEALED},
+        "items": [
+            {"name": "one", "extra": CONCEALED},
+            {"label": "two", "extra": CONCEALED},
+            CONCEALED,
+            CONCEALED,
+            CONCEALED,
+            {"name": "three"},
+        ],
+    }
+    assert list(result) == list(params)
+    again = conceal_arguments(params, spec)
+    assert result == again and result is not params and again is not result
+    result["settings"]["inner"].clear()
+    result["items"][0].clear()
+    result["items"].pop()
+    assert again == conceal_arguments(params, spec)
+    assert (params, spec) == original
+
+
+def test_open_and_unstructured_values_keep_their_representation() -> None:
+    params = {
+        "enabled": False,
+        "count": 0,
+        "public": "",
+        "free": {"_ansible_check_mode": "local", "anything": None},
+        "text": "anything=kept",
+        "settings": None,
+        "items": [],
+        "raw": {"unknown": "kept"},
+        "unstructured": [{"unknown": "kept"}, "malformed"],
+        "state": "typo",
+    }
+    spec = {
+        **specification(),
+        "enabled": {"type": "bool"},
+        "count": {"type": "int"},
+        "text": {"type": "dict"},
+        "raw": {"type": "raw"},
+        "unstructured": {"type": "list", "elements": "dict"},
+        "omitted": {"type": "str", "required": True},
+        "defaulted": {"type": "str", "default": "default"},
+    }
+    result = conceal_arguments(params, spec)
+    assert result == params
+    assert result["enabled"] is False
+    assert isinstance(result["count"], int) and not isinstance(result["count"], bool)
+    assert conceal_arguments({"items": "name=a,bad,name=b"}, spec) == {
+        "items": [{"name": "a"}, CONCEALED, {"name": "b"}]
+    }
+
+
+@pytest.mark.parametrize("value", [None, "x", "xy", "xyz", ["private"], {"x": 1}])
+def test_unknown_values_are_replaced_without_descent(value: Any) -> None:
+    assert conceal_arguments({"unknown": value}, {}) == {"unknown": CONCEALED}
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("free", "broken"),
+        ("free", ["private"]),
+        ("settings", "label=red malformed"),
+        ("settings", 7),
+        ("items", {"name": "private"}),
+        ("items", 7),
+        ("items", '{"name":"one"},{"name":"two"}'),
+    ],
+)
+def test_bad_containers_are_replaced_as_a_unit(name: str, value: Any) -> None:
+    assert conceal_arguments({name: value}, specification()) == {name: CONCEALED}
+
+
+def test_dictionary_text_cannot_emit_parser_warnings(
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    # Core also accepts Python dictionary literals, including escapes
+    # that the interpreter can warn about before core returns a value.
+    params = {"settings": r"{'extra': '\q'}"}
+    assert conceal_arguments(params, specification()) == {
+        "settings": {"extra": CONCEALED}
+    }
+    assert not recwarn
+
+
+@pytest.mark.parametrize("value", [None, "private", ["private"], 1])
+def test_bad_root_errors_are_fixed(value: Any) -> None:
+    with pytest.raises(TypeError, match=r"^params must be a dictionary$"):
+        conceal_arguments(value, {})
+    with pytest.raises(TypeError, match=r"^argument_spec must be a dictionary$"):
+        conceal_arguments({}, value)
+
+
+class ArgumentModule(basic.AnsibleModule):
+    def _load_params(self) -> None:
+        super()._load_params()
+        self.params = conceal_arguments(self.params, self.argument_spec)
+
+
+def marker() -> str:
+    # Core can remember registrations across calls. Keep every probe distinct
+    # and equally long so one cannot be a substring of another.
+    value = "synthetic-" + uuid.uuid4().hex
+    assert masked(value) == value
+    return value
+
+
+def masked(text: str) -> str:
+    if secrets is None:
+        return text
+    return str(secrets.mask_secrets(text))
+
+
+@dataclass
+class Run:
+    result: dict[str, Any]
+    stdout: str
+    stderr: str
+    log: str
+    operated: bool
+
+    @property
+    def args(self) -> dict[str, Any]:
+        return self.result["invocation"]["module_args"]
+
+    def check_privacy(
+        self, *refused: str, accepted: str | None = None, concealed_secret: bool = False
+    ) -> None:
+        # Check the whole transport, including new registrations, before
+        # removing metadata or applying the controller's display mask.
+        raw = self.stdout + json.dumps(self.result) + self.stderr + self.log
+        for value in refused:
+            assert value not in raw
+            assert masked(value) == value
+        announced = self.result.get("_ansible_new_secrets", [])
+        allowed = {accepted} if accepted is not None else set()
+        if concealed_secret:
+            # Core can register the replacement under a no_log parent.
+            allowed.add(CONCEALED)
+        assert set(announced) <= allowed
+        visible = self.result.copy()
+        visible.pop("_ansible_new_secrets", None)
+        displayed = masked(json.dumps(visible))
+        for value in refused:
+            assert value not in displayed
+        if accepted is not None:
+            if secrets is not None:
+                assert accepted in announced and masked(accepted) != accepted
+            assert accepted not in displayed + self.stderr + self.log
+
+
+RunModule = Callable[..., Run]
+
+
+@pytest.fixture
+def run_module(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> RunModule:
+    sent: list[str] = []
+    if hasattr(basic, "_logging"):
+        monkeypatch.setattr(
+            basic._logging,
+            "log_to_system",
+            lambda msg, **kwargs: sent.append(json.dumps([msg, kwargs])),
+        )
+    else:
+        monkeypatch.setattr(basic, "has_journal", False)
+        monkeypatch.setattr(
+            basic.AnsibleModule, "_log_to_syslog", lambda self, msg: sent.append(msg)
+        )
+
+    def run(
+        *,
+        module_type: type[basic.AnsibleModule] = ArgumentModule,
+        tracebacks: bool = True,
+        inject: bool = True,
+        **values: Any,
+    ) -> Run:
+        sent.clear()
+        monkeypatch.setattr(warnings, "_global_warnings", {})
+        # A fresh module process has not yet cached its traceback controls.
+        monkeypatch.setattr(basic._traceback, "_module_tracebacks_enabled_events", None)
+        monkeypatch.setattr(basic, "_PARSED_MODULE_ARGS", None)
+        params = {
+            "_ansible_remote_tmp": str(tmp_path),
+            "_ansible_keep_remote_files": False,
+            "_ansible_tracebacks_for": ["error"] if tracebacks else [],
+            **values,
+        }
+        if inject and "inject_invocation" in PASS_VARS:
+            params["_ansible_inject_invocation"] = True
+        monkeypatch.setattr(
+            basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": params}).encode()
+        )
+        if hasattr(basic, "_ANSIBLE_PROFILE"):
+            monkeypatch.setattr(basic, "_ANSIBLE_PROFILE", "legacy")
+        operated = False
+        with pytest.raises(SystemExit) as exit_info:
+            module = module_type(
+                argument_spec=specification(), supports_check_mode=True
+            )
+            if "extra" in (module.params.get("settings") or {}):
+                module.fail_json(
+                    msg="Unknown setting. Remove settings.extra.",
+                    fields=["settings.extra"],
+                    error_category="argument",
+                    error_code="invalid_field",
+                    http_status=None,
+                    operation="validate",
+                    changed=False,
+                    outcome="unchanged",
+                    exception=None,
+                )
+            operated = not module.check_mode
+            public = module.params["public"]
+            diff = {"diff": {"after": {"public": public}}} if module._diff else {}
+            module.exit_json(changed=False, public=public, **diff)
+        output = capsys.readouterr()
+        result = json.loads(output.out)
+        assert exit_info.value.code == (1 if result.get("failed") else 0)
+        assert ("invocation" in result) == (
+            inject or "inject_invocation" not in PASS_VARS
+        )
+        assert not result.get("failed") or not operated
+        return Run(result, output.out, output.err, json.dumps(sent), operated)
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "option,value,valid",
+    [
+        ("free", None, True),
+        ("free", {"unknown": None}, True),
+        ("free", "a=one,b=two", True),
+        ("free", '{"a": "one"}', True),
+        ("free", "bad", False),
+        ("free", 7, False),
+        ("free", ["bad"], False),
+        ("settings", "name=red", True),
+        ("settings", {"label": "red"}, True),
+        ("settings", {"inner": {"extra": "bad"}}, False),
+        ("settings", "broken", False),
+        ("settings", 7, False),
+        ("settings", [], False),
+        ("items", None, True),
+        ("items", [], True),
+        ("items", [{"name": "one"}, "name=two"], True),
+        ("items", "name=one,name=two", True),
+        ("items", '{"name":"one"},{"name":"two"}', False),
+        ("items", "name=one,bad", False),
+        ("items", [{"name": "one"}, None], False),
+        ("items", [{"name": "one"}, 7], False),
+        ("items", {"name": "one"}, False),
+        ("items", 7, False),
+        ("state", None, False),
+    ],
+)
+def test_core_acceptance_and_conversion_survive_the_walk(
+    run_module: RunModule, option: str, value: Any, valid: bool
+) -> None:
+    params = {option: value}
+    wrapped = run_module(**params)
+    assert wrapped.operated is valid
+    try:
+        control = run_module(module_type=basic.AnsibleModule, **params)
+    except TypeError as error:
+        # Core can try a membership test on the integer in set_fallbacks
+        # before it reports this shape error. The loader must still fail JSON.
+        assert option == "settings" and value == 7 and "int" in str(error)
+        assert wrapped.result["failed"] and wrapped.args["settings"] == CONCEALED
+        return
+    assert control.operated is valid
+    if valid:
+        assert wrapped.args == control.args
+    else:
+        assert control.result["failed"] and wrapped.result["failed"]
+        # Core's first error for a malformed suboption container comes from
+        # the dictionary probe during no_log collection, before type checking.
+        assert option in wrapped.args
+        assert option in wrapped.result["msg"] or "dict" in wrapped.result["msg"]
+
+
+@pytest.mark.parametrize("value", ["X", "Q7", "R8?"])
+def test_short_unknown_values_leave_the_offending_names(
+    run_module: RunModule, value: str
+) -> None:
+    run = run_module(
+        public="kept",
+        extra=value,
+        _ansible_unknown=value,
+        settings={"extra": value, "_ansible_check_mode": value},
+        items=[{"name": "kept", "extra": value}],
+    )
+    assert run.result["failed"]
+    for name in (
+        "_ansible_unknown",
+        "settings.extra",
+        "settings._ansible_check_mode",
+        "items.extra",
+    ):
+        assert name in run.result["msg"]
+    assert run.args["extra"] == run.args["_ansible_unknown"] == CONCEALED
+    assert run.args["settings"]["extra"] == CONCEALED
+    assert run.args["settings"]["_ansible_check_mode"] == CONCEALED
+    assert run.args["items"][0]["extra"] == CONCEALED
+    assert run.args["items"][0]["name"] == "kept"
+
+
+@pytest.mark.parametrize("value", ["X", "Q7", "R8?", 7])
+def test_bad_open_secret_map_is_replaced_before_registration(
+    run_module: RunModule, value: Any
+) -> None:
+    run = run_module(private=value)
+    assert run.result["failed"] and "private" in run.result["msg"]
+    assert run.args["private"] == CONCEALED
+    run.check_privacy(concealed_secret=True)
+
+
+def test_bad_secret_map_cannot_register_a_refused_subtree(
+    run_module: RunModule,
+) -> None:
+    value = marker()
+    run = run_module(private=[value])
+    assert run.result["failed"] and "private" in run.result["msg"]
+    assert run.args["private"] == CONCEALED
+    run.check_privacy(value, concealed_secret=True)
+
+
+@pytest.mark.parametrize("tracebacks", [False, True])
+def test_unwrapped_control_exposes_an_unknown_value(
+    run_module: RunModule, tracebacks: bool
+) -> None:
+    value = marker()
+    run = run_module(
+        module_type=basic.AnsibleModule, extra=value, tracebacks=tracebacks
+    )
+    assert run.result["failed"] and "extra" in run.result["msg"]
+    assert run.args["extra"] == value and value in run.stdout
+    assert bool(run.result.get("exception")) is tracebacks
+
+
+@pytest.mark.parametrize("tracebacks", [False, True])
+@pytest.mark.parametrize("ignore_unknown", [False, True])
+@pytest.mark.parametrize("check", [False, True])
+def test_core_and_local_refusals_protect_every_output(
+    run_module: RunModule, tracebacks: bool, ignore_unknown: bool, check: bool
+) -> None:
+    root, nested, private, accepted, public = (marker() for _index in range(5))
+    run = run_module(
+        tracebacks=tracebacks,
+        _ansible_ignore_unknown_opts=ignore_unknown,
+        _ansible_check_mode=check,
+        _ansible_diff=True,
+        public=public,
+        extra={"token": root},
+        settings={"label": "kept", "extra": nested},
+        secrets={"token": accepted, "extra": private},
+    )
+    assert run.result["failed"] and not run.operated
+    assert bool(run.result.get("exception")) is tracebacks
+    assert run.args["public"] == public and run.args["settings"]["label"] == "kept"
+    assert run.args["extra"] == run.args["settings"]["extra"] == CONCEALED
+    assert run.args["secrets"]["extra"] == CONCEALED
+    run.check_privacy(root, nested, private, accepted=accepted, concealed_secret=True)
+    if ignore_unknown:
+        assert public in run.log and "Invoked" in run.log
+        assert run.result["fields"] == ["settings.extra"]
+        assert run.result["outcome"] == "unchanged" and not run.result["changed"]
+    else:
+        assert "settings.extra" in run.result["msg"]
+
+
+@pytest.mark.parametrize("short", ["X", "Q7", "R8?", None])
+def test_equal_public_text_is_logged_and_never_registered(
+    run_module: RunModule, short: str | None
+) -> None:
+    public = short or marker()
+    accepted = marker()
+    run = run_module(
+        _ansible_ignore_unknown_opts=True,
+        public=public,
+        settings={"extra": public},
+        secrets={"token": accepted, "extra": public},
+    )
+    assert run.result["failed"] and run.result["fields"] == ["settings.extra"]
+    assert run.args["public"] == public and f"public={public}" in run.log
+    assert run.args["settings"]["extra"] == run.args["secrets"]["extra"] == CONCEALED
+    assert masked(public) == public
+    run.check_privacy(accepted=accepted, concealed_secret=True)
+
+
+@pytest.mark.parametrize("unrelated", [False, True])
+def test_bad_parents_stay_private_alongside_other_errors(
+    run_module: RunModule, unrelated: bool
+) -> None:
+    free, closed, outer, unknown, accepted = (marker() for _index in range(5))
+    run = run_module(
+        free=[free],
+        settings="label=" + closed + " malformed",
+        items={"unknown": outer},
+        secrets={"token": accepted},
+        **({"extra": unknown, "state": "typo"} if unrelated else {}),
+    )
+    assert run.result["failed"] and not run.operated
+    assert run.args["free"] == run.args["settings"] == CONCEALED
+    if unrelated:
+        assert "dict" in run.result["msg"] and run.args["state"] == "typo"
+        assert run.args["extra"] == CONCEALED
+    run.check_privacy(free, closed, outer, unknown, accepted=accepted)
+
+
+def test_core_quotes_a_public_choice_typo_alongside_an_unknown_option(
+    run_module: RunModule,
+) -> None:
+    value = marker()
+    run = run_module(state="typo", extra=value)
+    assert run.result["failed"] and "typo" in run.result["msg"]
+    assert run.args["state"] == "typo" and run.args["extra"] == CONCEALED
+    run.check_privacy(value)
+
+
+@pytest.mark.parametrize("check", [False, True])
+@pytest.mark.parametrize("diff", [False, True])
+@pytest.mark.parametrize("inject", [False, True])
+def test_success_preserves_core_controls_and_declared_secrets(
+    run_module: RunModule, check: bool, diff: bool, inject: bool
+) -> None:
+    public, accepted = marker(), marker()
+    run = run_module(
+        inject=inject,
+        _ansible_check_mode=check,
+        _ansible_diff=diff,
+        title=public,
+        secrets={"token": accepted},
+    )
+    assert not run.result.get("failed") and not run.result["changed"]
+    assert run.operated is not check
+    assert public in run.log and run.result["public"] == public
+    if inject:
+        assert run.args["title"] == run.args["public"] == public
+    if diff:
+        assert run.result["diff"] == {"after": {"public": public}}
+    else:
+        assert "diff" not in run.result
+    run.check_privacy(accepted=accepted)
+
+
+def test_alias_warning_remains_available_during_a_refusal(
+    run_module: RunModule,
+) -> None:
+    value = marker()
+    run = run_module(title="blue", public="red", extra=value)
+    assert run.result["failed"] and "extra" in run.result["msg"]
+    warning = json.dumps(run.result["warnings"])
+    assert "public" in warning and "title" in warning
+    run.check_privacy(value)

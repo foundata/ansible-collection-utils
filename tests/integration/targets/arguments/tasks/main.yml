@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+---
+- name: "Read public names through an alias and a canonical option"
+  arguments_probe:
+    items:
+      - label: "first"
+      - name: "second"
+    token: "SYNTHETIC-ACCEPTED-f608"
+  register: __arguments_success
+
+- name: "Check the public result after the action returns"
+  ansible.builtin.assert:
+    that:
+      - "__arguments_success is ansible.builtin.success"
+      - "not __arguments_success.changed"
+      - "__arguments_success.names == ['first', 'second']"
+      - "'SYNTHETIC-ACCEPTED-f608' not in (__arguments_success | ansible.builtin.to_json)"
+      - "'_ansible_new_secrets' not in __arguments_success"
+
+- name: "Supply a refused field inside a list item"
+  arguments_probe:
+    items:
+      - name: "first"
+        extra: "SYNTHETIC-REFUSED-238a"
+    token: "SYNTHETIC-ACCEPTED-fbe3"
+  ignore_errors: true
+  register: __arguments_failure
+
+- name: "Require a refusal by name without exposing either value"
+  ansible.builtin.assert:
+    that:
+      - "__arguments_failure is ansible.builtin.failed"
+      - "'items.extra' in __arguments_failure.msg"
+      - "__arguments_failure.names is not defined"
+      - "'SYNTHETIC-REFUSED-238a' not in (__arguments_failure | ansible.builtin.to_json)"
+      - "'SYNTHETIC-ACCEPTED-fbe3' not in (__arguments_failure | ansible.builtin.to_json)"
+      - "'_ansible_new_secrets' not in __arguments_failure"

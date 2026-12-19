@@ -1,0 +1,151 @@
+# SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Conceal refused argument values before core validates or logs them.
+
+Ansible can include the invocation in a validation failure or log it before
+the module can reject an option itself. Keep each name for diagnostics and
+replace only the value at that position. Registering the input as a secret
+would also hide equal public text elsewhere.
+
+Products own their loader, private action inputs, rules for open data and
+failure reporting. Keep declared secrets marked ``no_log=True`` so core can
+protect them after the walk.
+"""
+
+from __future__ import annotations
+
+import warnings
+from typing import Any
+
+from ansible.module_utils.common.parameters import PASS_VARS
+from ansible.module_utils.common.validation import check_type_dict, check_type_list
+
+__all__ = ("CONCEALED", "conceal_arguments")
+
+CONCEALED = "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER"
+"""Replacement text. A public option can legitimately contain the same string."""
+
+_PREFIX = "_ansible_"
+
+
+def _parse_dictionary(value: Any) -> dict[str, Any] | None:
+    try:
+        if isinstance(value, str):
+            # Core falls back to literal_eval. Python can warn about escapes
+            # in an input string before we have concealed the refused values.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", SyntaxWarning)
+                warnings.simplefilter("ignore", DeprecationWarning)
+                parsed = check_type_dict(value)
+        else:
+            parsed = check_type_dict(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _dictionary(value: Any, options: dict[str, Any] | None) -> Any:
+    parsed = _parse_dictionary(value)
+    if parsed is None:
+        return CONCEALED
+    # An open map keeps its original representation for product validation.
+    # An empty suboption spec declares no legal keys.
+    if options is None:
+        return value
+    return _walk(parsed, options, root=False)
+
+
+def _dictionaries(value: Any, options: dict[str, Any]) -> Any:
+    if isinstance(value, list):
+        return [_dictionary(item, options) for item in value]
+    if not isinstance(value, str):
+        return CONCEALED
+    try:
+        items = check_type_list(value)
+    except (TypeError, ValueError):
+        return CONCEALED
+    result = [_dictionary(item, options) for item in items]
+    # Before splitting list text, core probes it as one dictionary when
+    # collecting no_log values. Splitting two concatenated JSON objects
+    # must not turn a refusal there into a valid list. A bad item already
+    # preserves the refusal and the positions of its valid siblings.
+    if (
+        len(items) > 1
+        and all(isinstance(item, dict) for item in result)
+        and _parse_dictionary(value) is None
+    ):
+        return CONCEALED
+    return result
+
+
+def _known(value: Any, option: dict[str, Any]) -> Any:
+    if value is None:
+        return None
+    options = option.get("options")
+    if option.get("type") == "dict":
+        return _dictionary(value, options)
+    if (
+        option.get("type") == "list"
+        and option.get("elements") == "dict"
+        and options is not None
+    ):
+        return _dictionaries(value, options)
+    return value
+
+
+def _walk(
+    params: dict[str, Any], spec: dict[str, Any], *, root: bool
+) -> dict[str, Any]:
+    aliases = {
+        alias: option
+        for option in spec.values()
+        for alias in option.get("aliases") or ()
+    }
+    result = {}
+    for name, value in params.items():
+        if root and name.startswith(_PREFIX) and name[len(_PREFIX) :] in PASS_VARS:
+            result[name] = value
+            continue
+        option = spec.get(name, aliases.get(name))
+        result[name] = CONCEALED if option is None else _known(value, option)
+    return result
+
+
+def conceal_arguments(
+    params: dict[str, Any], argument_spec: dict[str, Any]
+) -> dict[str, Any]:
+    """Return a fresh argument mapping with refused positions concealed.
+
+    Call once on the decoded JSON arguments inside the product's loader,
+    before validation, secret registration, invocation logging or results.
+    Use string option names and a trusted core spec with unambiguous aliases.
+    Invalid specifications and custom Python protocols are outside the contract.
+    Reserve core's ``_ansible_`` names at the root. Only suffixes in the running
+    core's ``PASS_VARS`` pass through there. At each level exact names take
+    precedence over aliases. All supplied names stay visible, so keep secrets
+    out of keys. Unknown values become ``CONCEALED`` without inspecting them.
+
+    Check dictionary shapes with core. Keep valid open maps and their text
+    opaque. Walk dictionaries and lists of dictionaries with suboptions
+    (even empty ones), parsing text with core. Replace malformed containers
+    or individual bad list items, keeping siblings in order. List text must
+    also pass core's initial dictionary probe to yield a valid list. Preserve
+    declared nulls and all other known input, including raw values, choice
+    errors and lists without suboptions. Core still applies defaults and
+    validates the arguments. Decide refusals by name, shape or a private
+    failure flag, never by comparing a value to the replacement string.
+
+    Neither input changes. Walked containers are new, but untouched values
+    can be shared. Copy them before editing. The helper keeps no request
+    state, registers no values, performs no I/O and emits no diagnostics.
+    It cannot protect earlier decoding errors, identify secrets in public
+    fields, enforce product rules or sanitize responses.
+
+    Raises:
+        TypeError: If params or argument_spec is not a dictionary.
+    """
+    if not isinstance(params, dict):
+        raise TypeError("params must be a dictionary")
+    if not isinstance(argument_spec, dict):
+        raise TypeError("argument_spec must be a dictionary")
+    return _walk(params, argument_spec, root=True)
