@@ -121,16 +121,28 @@ protocols are outside the contract.
   `check_type_dict` and keeps valid input as supplied, including dictionary
   text. With `options` present, even `{}`, it parses dictionary text and walks
   the supplied keys against those suboptions. Nested keys have no controller
-  privileges. A malformed dictionary becomes `CONCEALED`.
+  privileges. A malformed dictionary becomes `CONCEALED`, except when a child
+  declares a `fallback`. In that case the helper returns an empty list for the
+  parent. Core still refuses the dictionary and has no child to assign the
+  fallback to. Its error can name the replacement type.
 - For a list of dictionaries with suboptions, the helper uses core's
   `check_type_list` for text, then walks each dictionary or dictionary string in
   order. It replaces a bad item in its own position and a malformed outer
-  container as a whole. Splitting text cannot bypass core's initial dictionary
-  check on the whole string. Core may drop invalid items during validation.
+  container as a whole. Before accepting a split, the helper checks the whole
+  string as one dictionary, following declared subcontainers by their canonical
+  names as core does. Core may drop invalid items during validation.
 - Declared nulls, false, zero, empty values and omissions stay distinct. Other
   known values pass through, including raw data, public choice errors and lists
   without suboptions. Core handles defaults, required options, type and choice
   errors, alias conflicts and dependencies.
+
+Core compares a parent in `required_if` before converting its children. The
+helper keeps nested text intact where it concealed nothing. For example, with
+`settings={"child": "mode=on"}`, a rule comparing `settings` with
+`{"child": "mode=on"}` matches. A rule comparing it with
+`{"child": {"mode": "on"}}` does not. A comparison that includes a concealed
+position sees the replacement. Read canonical option names after validation,
+since an alias can retain a different representation.
 
 The helper treats `TypeError` and `ValueError` from core's conversions as shape
 errors and discards the exception text. The returned root and every walked
@@ -144,11 +156,20 @@ the controller tells core to ignore unknown options, the module must still
 reject any names its own rules forbid.
 
 Keep `no_log=True` on declared secrets, including nested leaves and
-secret-bearing open maps. Set `no_log=False` on public options with
-sensitive-looking names. The product still checks open data and misplaced
-secrets in known public fields. The helper cannot protect failures before
-decoding or sanitize responses. Use [`text.redact`](#text) with all request
-secrets for product messages.
+secret-bearing open maps. If a caller supplies such a map as text, decode it in
+the product loader after concealment and before returning to core. The helper
+keeps valid open map text opaque. Given `LANG=sample`, core registers the whole
+string and can leave `sample` visible after conversion. Given a dictionary, it
+registers the individual values.
+
+Non-finite numbers are outside the helper's scope. Conceal them in the product
+loader before core converts integer options. On some core versions, converting
+infinity raises `OverflowError`.
+
+Set `no_log=False` on public options with sensitive-looking names. The product
+still checks open data and misplaced secrets in known public fields. The helper
+cannot protect failures before decoding or sanitize responses. Use
+[`text.redact`](#text) with all request secrets for product messages.
 
 
 ### `text`<a id="text"></a>
@@ -356,14 +377,17 @@ What it guarantees:
   beyond the limit is `response/body_too_large`. Non-ASCII digits, signs,
   underscores and a body shorter than its declared length are protocol
   failures.
-- For a length-framed body, each read is capped at the remaining declared
-  bytes, and reading stops at the declared count without waiting for EOF.
-  Before each nonempty read, buffered bytes beyond the remaining declared
-  length cause `transport/http_protocol`. A zero length completes without
-  reading. The client closes the response and does not wait for bytes arriving
-  after completion. Chunked bodies use chunk framing, not a concurrent length,
-  and remain subject to the byte limit. HEAD, 1xx, 204 and 304 responses have
-  no body; their length fields are exempt from received-body checks.
+- For a length-framed body, each read is capped at the remaining declared bytes,
+  and reading stops at the declared count without waiting for EOF. Before each
+  nonempty read, buffered bytes beyond the remaining declared length cause
+  `transport/http_protocol`. A zero length completes without reading. The client
+  closes the response and does not wait for bytes arriving after completion.
+  Chunked bodies use chunk framing, not a concurrent length, and remain subject
+  to the byte limit. HEAD, 1xx, 204 and 304 responses have no body and their
+  length fields are exempt from received-body checks. Python can still reject an
+  overlong `Content-Length` while parsing the headers. The client reports that
+  conversion failure as `transport/http_protocol`. A `ValueError` from the
+  underlying reader propagates unchanged.
 - Every response is closed, including an error status, a refused encoding,
   an oversized body and a failed read.
 - An HTTP error status is a response, not an exception: its body is read

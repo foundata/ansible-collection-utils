@@ -184,12 +184,23 @@ def conceal_arguments(
     Check dictionary shapes with core. Keep valid open maps and their text
     opaque. Walk dictionaries and lists of dictionaries with suboptions
     (even empty ones), parsing text with core. Replace malformed containers
-    or individual bad list items, keeping siblings in order. List text must
-    also pass core's initial dictionary probe to yield a valid list. Preserve
-    declared nulls and all other known input, including raw values, choice
+    or individual bad list items, keeping siblings in order. Before accepting
+    split list text, probe the whole string as a dictionary, following declared
+    subcontainers by canonical name. A malformed dictionary with a child
+    fallback becomes an empty list so core refuses it without trying to
+    assign the fallback. The error can name the replacement type.
+
+    Keep untouched nested text for parent comparisons such as ``required_if``.
+    Comparisons that include a concealed position see the replacement.
+    Preserve declared nulls and all other known input, including raw values, choice
     errors and lists without suboptions. Core still applies defaults and
     validates the arguments. Decide refusals by name, shape or a private
     failure flag, never by comparing a value to the replacement string.
+
+    In the product loader, decode secret-bearing open map text before core
+    validates it. Otherwise core registers the whole string for ``no_log``
+    and can leave individual values visible. Non-finite numbers are outside
+    this helper's scope. Conceal them before core converts integer options.
 
     Neither input changes. Walked containers are new, but untouched values
     can be shared. Copy them before editing. The helper keeps no request

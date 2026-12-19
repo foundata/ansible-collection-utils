@@ -4,4 +4,6 @@ minor_changes:
     arguments - Add ``conceal_arguments`` and ``CONCEALED`` so modules can
     replace unknown argument values and malformed containers before
     ansible-core validates or logs the invocation. Option names remain
-    available for diagnostics.
+    available for diagnostics. The helper preserves untouched nested text
+    for comparisons such as ``required_if``. Modules must decode secret-bearing
+    open map text before validation so core can mask the individual values.
