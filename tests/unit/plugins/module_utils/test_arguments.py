@@ -407,6 +407,39 @@ def test_list_text_preserves_recursive_whole_dictionary_check(
         assert conceal_arguments({"items": text}, spec) == {"items": CONCEALED}
 
 
+def test_bad_dictionary_with_child_fallback_fails_without_changing_spec(
+    run_module: RunModule,
+) -> None:
+    def fixed_mode() -> str:
+        return "blue"
+
+    spec = specification()
+    spec["settings"]["options"]["mode"] = {
+        "type": "str",
+        "fallback": (fixed_mode, []),
+    }
+    original = deepcopy(spec)
+    control = run_module(module_type=basic.AnsibleModule, spec=spec, settings=[])
+    wrapped = run_module(spec=spec, settings=[])
+    assert control.result["failed"] and wrapped.result["failed"]
+    assert wrapped.result["msg"] == control.result["msg"]
+    assert not wrapped.operated
+
+    refused = marker()
+    bad = run_module(spec=spec, settings=[{"mode": refused}])
+    assert bad.result["failed"]
+    bad.check_privacy(refused)
+    for settings, expected in (({}, "blue"), ("mode=green", "green")):
+        control = run_module(
+            module_type=basic.AnsibleModule, spec=spec, settings=settings
+        )
+        wrapped = run_module(spec=spec, settings=settings)
+        assert control.operated and wrapped.operated
+        assert wrapped.args == control.args
+        assert wrapped.args["settings"]["mode"] == expected
+    assert spec == original
+
+
 @pytest.mark.parametrize("value", ["X", "Q7", "R8?"])
 def test_short_unknown_values_leave_the_offending_names(
     run_module: RunModule, value: str

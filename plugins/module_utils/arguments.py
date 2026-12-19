@@ -103,7 +103,17 @@ def _known(value: Any, option: dict[str, Any]) -> Any:
         return None
     options = option.get("options")
     if option.get("type") == "dict":
-        return _dictionary(value, options)
+        result = _dictionary(value, options)
+        if (
+            options is not None
+            and not isinstance(result, dict)
+            and any("fallback" in child for child in options.values())
+        ):
+            # Core applies child fallbacks before checking the parent type.
+            # An empty list still fails dict conversion but has no elements
+            # for set_fallbacks to assign to.
+            return []
+        return result
     if (
         option.get("type") == "list"
         and option.get("elements") == "dict"
