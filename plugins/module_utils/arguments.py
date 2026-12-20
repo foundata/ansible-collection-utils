@@ -105,23 +105,32 @@ def conceal_arguments(
     out of keys. Unknown values become ``CONCEALED`` without inspecting them.
 
     Walk native dictionaries and lists of dictionaries with suboptions,
-    even empty schemas. Never parse text. Replace a malformed dictionary
+    even empty schemas. Refuse text at these positions without parsing it,
+    including text in individual list items. Replace a malformed dictionary
     with an empty list and a malformed list with an empty dictionary so
-    core can collect secrets before refusing the shape. Replace bad list
-    items with CONCEALED in place, keeping valid siblings in order. Core
-    may drop these items and report the replacement type.
+    core can collect secrets before refusing the shape. The empty list
+    also prevents child fallbacks from writing to a malformed dictionary.
+    Replace bad list items with ``CONCEALED`` in place, keeping valid siblings
+    in order. Core may drop these items and report the replacement type.
 
-    Leave open dictionaries and their text opaque. Preserve declared nulls
-    and all other known input, including raw values, public choice errors
-    and lists without suboptions. Core still applies defaults and validates
-    the arguments. Decide refusals by name, shape or a private failure flag,
-    never by comparing a value to the replacement string.
+    Leave open dictionaries and their text opaque, even malformed text.
+    At open dictionary positions replace other non-null types with
+    ``CONCEALED``. Preserve declared nulls and all other known input, including
+    raw values, public choice errors and lists without suboptions. Core
+    still applies defaults and validates the arguments. Decide refusals by
+    name, shape or a private failure flag, never by marker equality.
 
-    In the product loader, decode secret-bearing open map text before core
-    validates it. Otherwise core can register the whole string for ``no_log``
-    and can leave individual values visible. Non-finite numbers are outside
-    this helper's scope. Conceal them before core converts integer options.
-    Call ``register_argument_secrets`` on the module before returning to core.
+    Supply only one spelling of an option. Giving both a name and its alias
+    can change which value core validates. Whole-container comparisons such
+    as ``required_if`` see the walked value. Both cases can change whether
+    core accepts the task. Prefer a scalar discriminator.
+
+    Decode secret-bearing open map text in the product loader, including
+    under aliases. Registering a whole string can leave converted values
+    visible. Guard integer options against non-finite numbers, including
+    text forms, before core converts them. Call ``register_argument_secrets``
+    before returning to core. A bad list item can interrupt core's own
+    collection of unrelated secrets.
 
     Neither input changes. Walked containers are new, but untouched values
     can be shared. Copy them before editing. The helper keeps no request

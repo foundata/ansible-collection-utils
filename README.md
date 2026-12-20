@@ -68,7 +68,7 @@ interfaces. Names with a leading underscore are internal.
 
 |    Module     | Supported symbols |
 | ------------- | ----------------- |
-| `arguments`   | `conceal_arguments`, `CONCEALED` |
+| `arguments`   | `conceal_arguments`, `register_argument_secrets`, `CONCEALED` |
 | `text`        | `redact`, `DEFAULT_MESSAGE_LIMIT`, `MIN_FRAGMENT_LENGTH`, `REDACTION` |
 | `errors`      | `ApiError`, `TransportTimeout`, `ErrorSchema`, `FailsJson`, `fail_from`, `merge_error_codes`, `OUTCOMES`, `RESERVED_RESULT_KEYS` |
 | `deadline`    | `Deadline`, `ERROR_CODES`, `MAX_SECONDS` |
@@ -89,26 +89,31 @@ code supplies, such as the user agent, body limit, method or header name, raise
 
 ### `arguments`<a id="arguments"></a>
 
-`conceal_arguments(params, argument_spec)` keeps refused values out of the
-invocation that ansible-core can log or return with a failure. For example, if a
-caller puts a password under an unknown `settings.password` key, core can still
-name the key in its error. The helper replaces just that value with `CONCEALED`
-(`VALUE_SPECIFIED_IN_NO_LOG_PARAMETER`). Equal public text elsewhere stays
-intact.
+Use `conceal_arguments(params, argument_spec)` to keep unknown values and
+malformed containers out of the invocation that ansible-core can log or return
+on failure. For example, a password under an unknown `settings.password` key
+becomes `CONCEALED` (`VALUE_SPECIFIED_IN_NO_LOG_PARAMETER`). Core can still name
+the key. The helper leaves equal public text elsewhere intact. A public choice
+error can still show the supplied value.
 
-Call the helper once in the product's local `AnsibleModule` subclass, as in the
-[product module example](#usage). In `_load_params`, call
-`super()._load_params()`, remove only the private inputs supplied by the
-module's own action, then assign
-`self.params = conceal_arguments(self.params, self.argument_spec)`. Finish any
-product-specific preparation before returning. Core can then validate, register
-declared secrets and log the invocation. If a local refusal needs an initialized
-module, record the failure privately and report it after construction, before
-starting work.
+Use both helpers in the product's local `AnsibleModule` subclass, as in the
+[product module example](#usage). In `_load_params`, follow this order.
+
+1. Call `super()._load_params()` and remove only the private inputs supplied by
+   the module's own action.
+2. Assign `self.params = conceal_arguments(self.params, self.argument_spec)`
+   once.
+3. Finish product-specific preparation, including decoding secret-bearing open
+   maps and guarding integer options against non-finite numbers.
+4. Call `register_argument_secrets(self)` before returning to core for
+   validation and invocation logging.
+
+If a local refusal needs an initialized module, record the failure privately and
+report it after construction, before starting work.
 
 Supply decoded JSON arguments with string option names and a trusted, valid core
 specification. Use unambiguous aliases and reserve controller names at the root.
-If `params` or `argument_spec` is not a dictionary, the helper raises
+If `params` or `argument_spec` is not a dictionary, `conceal_arguments` raises
 `TypeError` with a fixed message. Invalid specifications and custom Python
 protocols are outside the contract.
 
@@ -117,38 +122,33 @@ protocols are outside the contract.
   over aliases. The helper preserves the supplied spelling and replaces an
   unknown value in full, even a short string, null or an entire subtree. Names
   remain visible. Never put secrets in keys.
-- For a dictionary without suboptions, the helper checks the shape with core's
-  `check_type_dict` and keeps valid input as supplied, including dictionary
-  text. With `options` present, even `{}`, it parses dictionary text and walks
-  the supplied keys against those suboptions. Nested keys have no controller
-  privileges. A malformed dictionary becomes `CONCEALED`, except when a child
-  declares a `fallback`. In that case the helper returns an empty list for the
-  parent. Core still refuses the dictionary and has no child to assign the
-  fallback to. Its error can name the replacement type.
-- For a list of dictionaries with suboptions, the helper uses core's
-  `check_type_list` for text, then walks each dictionary or dictionary string in
-  order. It replaces a bad item in its own position and a malformed outer
-  container as a whole. Before accepting a split, the helper checks the whole
-  string as one dictionary, following declared subcontainers by their canonical
-  names as core does. Core may drop invalid items during validation.
-- Declared nulls, false, zero, empty values and omissions stay distinct. Other
-  known values pass through, including raw data, public choice errors and lists
-  without suboptions. Core handles defaults, required options, type and choice
-  errors, alias conflicts and dependencies.
+- Where a dictionary or list of dictionaries declares suboptions, even
+  `options={}`, supply native mappings and lists. The helper walks them in order
+  at every depth. It replaces text without parsing it so core refuses the task,
+  even for valid JSON or a dictionary supplied as text inside a list.
+- The helper replaces a malformed dictionary with an empty list and a malformed
+  list with an empty dictionary. Both let core collect secrets and still fail
+  type validation. The empty list also keeps core from assigning a child
+  fallback to a malformed dictionary. A bad list item becomes `CONCEALED` in its
+  own position. Core may drop it and report the replacement type.
+- A dictionary without suboptions is open. The helper keeps its keys, values and
+  any map text opaque, even malformed text. A non-null value of any other type
+  becomes `CONCEALED`. Declared nulls, false, zero, empty values and omissions
+  stay distinct at valid positions. Raw data and lists without suboptions pass
+  through. Core handles defaults, required options, types, choices and
+  dependencies.
 
-Core compares a parent in `required_if` before converting its children. The
-helper keeps nested text intact where it concealed nothing. For example, with
-`settings={"child": "mode=on"}`, a rule comparing `settings` with
-`{"child": "mode=on"}` matches. A rule comparing it with
-`{"child": {"mode": "on"}}` does not. A comparison that includes a concealed
-position sees the replacement. Read canonical option names after validation,
-since an alias can retain a different representation.
+For native input, the helpers preserve core's acceptance and refusal decisions
+with two limits. Supplying an option together with its alias can change which
+value core validates. Rules such as `required_if` that compare a whole container
+see the walked value, including any replacements or product conversions. Either
+case can change whether the task runs. Use one spelling per option, compare
+scalar suboptions and read canonical names after validation.
 
-The helper treats `TypeError` and `ValueError` from core's conversions as shape
-errors and discards the exception text. The returned root and every walked
-dictionary and list are new. Neither input changes. Copy untouched values such
-as open maps before editing them in place. The helper retains no request state,
-registers no secrets and performs no logging, reporting or I/O.
+The returned root and every walked dictionary and list are new. Neither input
+changes. Copy untouched values such as open maps before editing them in place.
+`conceal_arguments` retains no request state, registers no secrets and performs
+no logging, reporting or I/O.
 
 `CONCEALED` is an ordinary string. A public value can equal the marker. Decide
 refusals from the unknown name, failed shape check or private failure flag. If
@@ -156,18 +156,26 @@ the controller tells core to ignore unknown options, the module must still
 reject any names its own rules forbid.
 
 Keep `no_log=True` on declared secrets, including nested leaves and
-secret-bearing open maps. If a caller supplies such a map as text, decode it in
-the product loader after concealment and before returning to core. The helper
-keeps valid open map text opaque. Given `LANG=sample`, core registers the whole
-string and can leave `sample` visible after conversion. Given a dictionary, it
-registers the individual values.
+secret-bearing open maps. A bad list item can interrupt core's collection of
+secrets and expose an unrelated password in a failed invocation.
+`register_argument_secrets(module)` independently adds supplied secrets to
+`module.no_log_values` and to core's secret registry where available. It follows
+aliases and private parents, skips unknown names and collects nonempty strings
+and numbers as text, excluding keys, booleans and nulls. Core handles defaults
+and fallbacks.
 
-Non-finite numbers are outside the helper's scope. Conceal them in the product
-loader before core converts integer options. On some core versions, converting
-infinity raises `OverflowError`.
+Decode secret-bearing open map text in the loader, including under aliases,
+before registration. Conceal malformed input and preserve its refusal. Given
+`LANG=sample`, core can register the whole string and leave `sample` visible
+after conversion. Given a dictionary, a successful scan registers its nonempty
+strings and numbers individually.
+
+Non-finite numbers are outside the helpers' scope. Conceal them, including text
+forms such as `-inf`, before core converts integer options. On some core
+versions, converting infinity raises `OverflowError`.
 
 Set `no_log=False` on public options with sensitive-looking names. The product
-still checks open data and misplaced secrets in known public fields. The helper
+still checks open data and misplaced secrets in known public fields. The helpers
 cannot protect failures before decoding or sanitize responses. Use
 [`text.redact`](#text) with all request secrets for product messages.
 
@@ -386,8 +394,9 @@ What it guarantees:
   to the byte limit. HEAD, 1xx, 204 and 304 responses have no body and their
   length fields are exempt from received-body checks. Python can still reject an
   overlong `Content-Length` while parsing the headers. The client reports that
-  conversion failure as `transport/http_protocol`. A `ValueError` from the
-  underlying reader propagates unchanged.
+  conversion failure as `transport/http_protocol`. Changing Python's integer
+  conversion limit while the module runs can let the original `ValueError`
+  escape. A `ValueError` from the underlying reader propagates unchanged.
 - Every response is closed, including an error status, a refused encoding,
   an oversized body and a failed read.
 - An HTTP error status is a response, not an exception: its body is read
@@ -632,6 +641,7 @@ from ansible_collections.foundata.utils.plugins.module_utils import (
 )
 from ansible_collections.foundata.utils.plugins.module_utils.arguments import (
     conceal_arguments,
+    register_argument_secrets,
 )
 from ansible_collections.foundata.utils.plugins.module_utils.deadline import Deadline
 from ansible_collections.foundata.utils.plugins.module_utils.errors import (
@@ -668,11 +678,12 @@ SCHEMA = ErrorSchema(
 
 
 class ArgumentModule(AnsibleModule):
-    """Conceal refused input before core validates or logs the invocation."""
+    """Conceal unknown values and register secrets before core validation."""
 
     def _load_params(self) -> None:
         super()._load_params()
         self.params = conceal_arguments(self.params, self.argument_spec)
+        register_argument_secrets(self)
 
 
 class ProductError(ApiError):

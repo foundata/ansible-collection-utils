@@ -212,7 +212,9 @@ class HttpClient:
             TransportTimeout: When the socket times out or the deadline is
                 exhausted before or after a read.
             ValueError: When ``method`` or a header name is invalid or
-                reserved; these come from the product's code.
+                reserved. These come from the product's code. Changing Python's
+                integer conversion limit while the module runs can also let a
+                ``ValueError`` escape when parsing an overlong ``Content-Length``.
             TypeError: When ``body`` is neither bytes, a bytearray nor ``None``.
         """
         if method not in HTTP_METHODS:
