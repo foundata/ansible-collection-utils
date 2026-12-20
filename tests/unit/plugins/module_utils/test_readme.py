@@ -7,7 +7,10 @@ from __future__ import annotations
 import importlib
 import json
 import socket
+import sys
+from collections.abc import Iterator
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -26,11 +29,21 @@ INPUT_SECRET = "SYNTHETIC-INPUT-SECRET-129e"
 RETURNED_SECRET = "UNKNOWN-RETURNED-SECRET-b912"
 README = Path(__file__).resolve().parents[4] / "README.md"
 
+secrets: ModuleType | None
+try:
+    secrets = importlib.import_module("ansible.module_utils.secrets")
+except ModuleNotFoundError as error:
+    if error.name != "ansible.module_utils.secrets":
+        raise
+    secrets = None
+
 
 def run_example(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     responses: list[Any] | None,
+    *,
+    logged: list[str] | None = None,
     **options: Any,
 ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
     params = {
@@ -47,7 +60,11 @@ def run_example(
     )
     if hasattr(basic, "_ANSIBLE_PROFILE"):
         monkeypatch.setattr(basic, "_ANSIBLE_PROFILE", "legacy")
-    monkeypatch.setattr(basic.AnsibleModule, "_log_invocation", lambda self: None)
+    # Let core format the invocation, including integer conversions.
+    messages = [] if logged is None else logged
+    monkeypatch.setattr(
+        basic.AnsibleModule, "log", lambda self, msg, **kwargs: messages.append(msg)
+    )
     calls: list[tuple[str, str]] = []
     real_request = http_client.HttpClient.request
 
@@ -71,19 +88,19 @@ def run_example(
         .split("```python\n", 1)[1]
         .split("\n```", 1)[0]
     )
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as exit_info:
         exec(compile(example, str(README), "exec"), {})
-    result = json.loads(capsys.readouterr().out)
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    assert exit_info.value.code == int(result.get("failed", False))
+    assert RETURNED_SECRET not in output.out + output.err + "".join(messages)
     new_secrets = result.pop("_ansible_new_secrets", None)
     assert new_secrets is None or new_secrets == [INPUT_SECRET]
     visible = json.dumps(result)
-    if options.get("_ansible_inject_invocation"):
-        # Cores with forced invocation leave the declared key for the
-        # controller to mask. Check the refused input on the raw result.
-        visible = importlib.import_module("ansible.module_utils.secrets").mask_secrets(
-            visible
-        )
-    assert INPUT_SECRET not in visible
+    # Core 2.21 accepts the invocation flag and still masks locally.
+    if secrets is not None and options.get("_ansible_inject_invocation"):
+        visible = secrets.mask_secrets(visible)
+    assert INPUT_SECRET not in visible + output.err + "".join(messages)
     assert RETURNED_SECRET not in json.dumps(result)
     return result, calls
 
@@ -157,6 +174,81 @@ def test_example_catches_preflight_failure(
     assert not calls
 
 
+@pytest.mark.parametrize("option", ["timeout", "deadline"])
+@pytest.mark.parametrize("value", ["-inf", float("inf"), "NaN"])
+def test_example_conceals_nonfinite_integers_before_logging(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    option: str,
+    value: str | float,
+) -> None:
+    logged: list[str] = []
+    result, calls = run_example(
+        monkeypatch, capsys, [], logged=logged, **{option: value}
+    )
+    assert result["failed"] and option in result["msg"] and CONCEALED in result["msg"]
+    assert not calls and not logged
+
+
+@pytest.mark.parametrize("option", ["timeout", "deadline"])
+def test_example_logs_and_uses_valid_integers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], option: str
+) -> None:
+    logged: list[str] = []
+    result, calls = run_example(
+        monkeypatch,
+        capsys,
+        [{"name": "web", "enabled": True}],
+        logged=logged,
+        **{option: "45"},
+    )
+    assert result["verified"] == "observed" and not result["changed"]
+    assert [method for method, _path in calls] == ["GET"]
+    assert f"{option}=45" in "".join(logged)
+
+
+@pytest.fixture(params=[None, 640], ids=["configured", "640"])
+def digit_limit(request: pytest.FixtureRequest) -> Iterator[int]:
+    original = getattr(sys, "get_int_max_str_digits", lambda: 0)()
+    if request.param is None:
+        yield original
+        return
+    if not hasattr(sys, "set_int_max_str_digits"):
+        pytest.skip("This Python has no configurable integer conversion limit")
+    try:
+        sys.set_int_max_str_digits(request.param)
+        yield sys.get_int_max_str_digits()
+    finally:
+        sys.set_int_max_str_digits(original)
+
+
+@pytest.mark.parametrize("option", ["timeout", "deadline"])
+def test_example_guards_only_integers_beyond_the_digit_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    option: str,
+    digit_limit: int,
+) -> None:
+    if not digit_limit:
+        pytest.skip("Integer conversion has no digit limit")
+    logged: list[str] = []
+    too_large = f"1e{digit_limit}"
+    result, calls = run_example(
+        monkeypatch, capsys, [], logged=logged, **{option: too_large}
+    )
+    assert result["failed"] and option in result["msg"] and CONCEALED in result["msg"]
+    assert too_large not in json.dumps(result)
+    assert not calls and not logged
+
+    # Core can convert and log this integer. The product then rejects its range.
+    result, calls = run_example(
+        monkeypatch, capsys, [], logged=logged, **{option: f"1e{digit_limit - 1}"}
+    )
+    assert result["failed"] and result["error_code"] == f"invalid_{option}"
+    assert f"{option}=1" + "0" * (digit_limit - 1) in "".join(logged)
+    assert not calls
+
+
 @pytest.mark.parametrize("stage", ["write", "readback"])
 def test_example_retains_attempt_through_parsing_and_readback(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stage: str
@@ -173,7 +265,9 @@ def test_example_retains_attempt_through_parsing_and_readback(
 
 
 def test_example_reports_unknown_after_overlong_write_response(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    digit_limit: int,
 ) -> None:
     def handler(conn: socket.socket, request: bytes) -> None:
         if request.startswith(b"GET "):
@@ -183,7 +277,7 @@ def test_example_reports_unknown_after_overlong_write_response(
                 conn,
                 response_bytes(
                     201,
-                    headers={"Content-Length": "1" + "0" * 4300},
+                    headers={"Content-Length": "1" + "0" * (digit_limit or 4300)},
                     content_length=False,
                 ),
             )
@@ -200,3 +294,4 @@ def test_example_reports_unknown_after_overlong_write_response(
     assert result["http_status"] is None
     assert [method for method, _path in calls] == ["GET", "POST"]
     assert len(server.requests) == 2
+    assert server.requests[1].startswith(b"POST ")

@@ -746,17 +746,21 @@ def test_probe_checks_fixed_field_before_registration(
         run.check_privacy(refused, accepted=accepted)
 
 
-def test_registration_adds_only_declared_values_before_validation() -> None:
+@pytest.mark.parametrize("private_parent", [False, True])
+def test_registration_adds_only_declared_values_before_validation(
+    private_parent: bool,
+) -> None:
     previous, leaf, open_value, unknown = (marker() for _index in range(4))
     spec = specification()
+    spec["items"].update(aliases=["records"], no_log=private_parent)
     spec["items"]["options"]["key"] = {
         "type": "str",
         "aliases": ["ref"],
-        "no_log": True,
+        "no_log": not private_parent,
     }
     params = conceal_arguments(
         {
-            "items": [{"ref": leaf, "extra": unknown}],
+            "records": [{"ref": leaf, "extra": unknown}],
             "private": {"field": [open_value, 654321987, None, False, ""]},
             "extra": unknown,
             "public": unknown,
@@ -774,6 +778,34 @@ def test_registration_adds_only_declared_values_before_validation() -> None:
     assert module.no_log_values == {previous, leaf, open_value, "654321987"}
     assert masked(unknown) == unknown
     assert (module.params, module.argument_spec) == original
+
+
+def test_refusal_exposes_neither_supplied_nor_converted_secrets(
+    run_module: RunModule,
+) -> None:
+    quoted, escaped = marker(), marker()
+    number = "00042190375"
+    text = quoted + "'double\""
+    nested = escaped + "\\tail"
+    spec = specification()
+    spec["number"] = {"type": "int", "no_log": True}
+    spec["key"] = {"type": "str", "no_log": True}
+    spec["settings"]["options"]["token"] = {"type": "str", "no_log": True}
+    values = {"number": number, "key": [text], "config": {"token": nested}}
+
+    run = run_module(spec=spec, **values, items=[7])
+    run.check_shape_failure("items", "a list of dictionaries")
+    # These fragments survive integer conversion, quoting and log escaping.
+    run.check_privacy(str(int(number)), quoted, escaped)
+
+    module = Mock(
+        spec=basic.AnsibleModule,
+        argument_spec=spec,
+        params=conceal_arguments(values, spec),
+        no_log_values=set(),
+    )
+    register_argument_secrets(module)
+    assert module.no_log_values == {number, text, nested}
 
 
 @pytest.mark.parametrize("prefix", [[], [{"name": "first", "extra": "discard"}]])
