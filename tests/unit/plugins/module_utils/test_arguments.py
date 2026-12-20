@@ -754,10 +754,11 @@ def test_probe_checks_fixed_field_before_registration(
 
 
 @pytest.mark.parametrize("private_parent", [False, True])
-def test_registration_adds_only_declared_values_before_validation(
+def test_registration_includes_unknown_leaves_only_below_private_parents(
     private_parent: bool,
 ) -> None:
     previous, leaf, open_value, unknown = (marker() for _index in range(4))
+    public = "synthetic-public"
     spec = specification()
     spec["items"].update(aliases=["records"], no_log=private_parent)
     spec["items"]["options"]["key"] = {
@@ -765,15 +766,19 @@ def test_registration_adds_only_declared_values_before_validation(
         "aliases": ["ref"],
         "no_log": not private_parent,
     }
+    spec["items"]["options"]["child"] = {"type": "dict", "options": {}}
+    subtree = {"nested": [unknown, "X", "Q7", "R8?", 0, 3.5, None, False, True, ""]}
     params = conceal_arguments(
         {
-            "records": [{"ref": leaf, "extra": unknown}],
+            "records": [{"ref": leaf, "child": {"extra": subtree}}],
             "private": {"field": [open_value, 654321987, None, False, ""]},
-            "extra": unknown,
-            "public": unknown,
+            "extra": public,
+            "public": public,
         },
         spec,
     )
+    assert params["records"][0]["child"]["extra"] == params["extra"] == CONCEALED
+    assert unknown not in json.dumps(params) and masked(unknown) == unknown
     original = deepcopy((params, spec))
     module = Mock(
         spec=basic.AnsibleModule,
@@ -782,8 +787,13 @@ def test_registration_adds_only_declared_values_before_validation(
         no_log_values={previous},
     )
     register_argument_secrets(module)
-    assert module.no_log_values == {previous, leaf, open_value, "654321987"}
-    assert masked(unknown) == unknown
+    expected = {previous, leaf, open_value, "654321987"}
+    if private_parent:
+        expected.update({unknown, "X", "Q7", "R8?", "0", "3.5"})
+    assert module.no_log_values == expected
+    assert masked(public) == public
+    if secrets is not None:
+        assert (masked(unknown) != unknown) is private_parent
     assert (module.params, module.argument_spec) == original
 
 
@@ -1036,7 +1046,7 @@ def test_core_and_local_refusals_protect_every_output(
     assert run.args["public"] == public and run.args["settings"]["label"] == "kept"
     assert run.args["extra"] == run.args["settings"]["extra"] == CONCEALED
     assert run.args["secrets"]["extra"] == CONCEALED
-    run.check_privacy(root, nested, private, accepted=accepted, concealed_secret=True)
+    run.check_privacy(root, nested, accepted=(accepted, private), concealed_secret=True)
     if ignore_unknown:
         assert public in run.log and "Invoked" in run.log
         assert run.result["fields"] == ["settings.extra"]
@@ -1045,23 +1055,72 @@ def test_core_and_local_refusals_protect_every_output(
         assert "settings.extra" in run.result["msg"]
 
 
+@pytest.mark.parametrize("inject", [False, True])
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("case", ["unsupported", "ignored", "choice"])
+def test_private_unknown_masks_matches_in_public_output_like_core(
+    run_module: RunModule,
+    recwarn: pytest.WarningsRecorder,
+    inject: bool,
+    contained: bool,
+    case: str,
+) -> None:
+    spec = specification()
+    if case == "choice":
+        spec["public"]["choices"] = ["red", "green"]
+    for module_type in (basic.AnsibleModule, ArgumentModule):
+        # A registration in the control must not mask a leak in the helper.
+        value = marker()
+        public = f"row-{value}-name" if contained else value
+        run = run_module(
+            module_type=module_type,
+            spec=spec,
+            inject=inject,
+            public=public,
+            secrets={"extra": value},
+            _ansible_ignore_unknown_opts=case == "ignored",
+        )
+        wrapped = module_type is ArgumentModule
+        run.check_privacy(accepted=value, concealed_secret=wrapped)
+        assert not recwarn and not run.stderr
+        if "invocation" in run.result:
+            assert "public" in run.args
+            if wrapped:
+                assert run.args["secrets"]["extra"] == CONCEALED
+            if contained:
+                assert run.args["public"].startswith("row-")
+                assert run.args["public"].endswith("-name")
+        if case == "ignored":
+            assert run.operated and "public" in run.result
+            assert "Invoked" in run.log and "public=" in run.log
+        else:
+            assert run.result["failed"] and run.log == "[]"
+            if case == "choice":
+                assert "public" in run.result["msg"] and "red" in run.result["msg"]
+            else:
+                assert "secrets.extra" in run.result["msg"]
+
+
 @pytest.mark.parametrize("short", ["X", "Q7", "R8?", None])
-def test_equal_public_text_is_logged_and_never_registered(
+def test_public_unknown_leaves_equal_public_text_visible_and_unregistered(
     run_module: RunModule, short: str | None
 ) -> None:
     public = short or marker()
-    accepted = marker()
-    run = run_module(
-        _ansible_ignore_unknown_opts=True,
-        public=public,
-        settings={"extra": public},
-        secrets={"token": accepted, "extra": public},
-    )
-    assert run.result["failed"] and run.result["fields"] == ["settings.extra"]
-    assert run.args["public"] == public and f"public={public}" in run.log
-    assert run.args["settings"]["extra"] == run.args["secrets"]["extra"] == CONCEALED
-    assert masked(public) == public
-    run.check_privacy(accepted=accepted, concealed_secret=True)
+    for module_type in (basic.AnsibleModule, ArgumentModule):
+        accepted = marker()
+        run = run_module(
+            module_type=module_type,
+            _ansible_ignore_unknown_opts=True,
+            public=public,
+            settings={"extra": public},
+            secrets={"token": accepted},
+        )
+        assert run.result["failed"] and run.result["fields"] == ["settings.extra"]
+        assert run.args["public"] == public and f"public={public}" in run.log
+        expected = CONCEALED if module_type is ArgumentModule else public
+        assert run.args["settings"]["extra"] == expected
+        assert masked(public) == public
+        run.check_privacy(accepted=accepted)
 
 
 @pytest.mark.parametrize("unrelated", [False, True])

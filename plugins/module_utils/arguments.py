@@ -4,8 +4,8 @@
 
 Ansible can include the invocation in a validation failure or log it before
 the module can reject an option itself. Keep unknown names for diagnostics
-and replace their values. Registering those values as secrets would also
-hide equal public text elsewhere.
+and replace their values. Under a no_log parent, retain their secret leaves
+for registration so core still masks matches in other fields.
 
 Refuse a wrong shape in the loader. Giving core a substitute can run child
 fallbacks or expose an unrelated value in a conversion error. Products own
@@ -46,8 +46,21 @@ class _RefusedArguments(dict[str, Any]):
         self.message = f"Invalid shape for '{'.'.join(path)}'. Supply {expected}."
 
 
+class _ArgumentsWithSecrets(dict[str, Any]):
+    """Keep concealed private leaves out of the mapping's keys and values."""
+
+    def __init__(self, params: dict[str, Any], concealed: set[str]) -> None:
+        super().__init__(params)
+        self.concealed = concealed
+
+
 def _known(
-    value: Any, option: dict[str, Any], path: tuple[str, ...], *, private: bool
+    value: Any,
+    option: dict[str, Any],
+    path: tuple[str, ...],
+    concealed: set[str],
+    *,
+    private: bool,
 ) -> Any:
     options = option.get("options")
     if options is None:
@@ -68,7 +81,7 @@ def _known(
     if option.get("type") == "dict":
         if not isinstance(value, dict):
             return _RefusedArguments(path, "a dictionary")
-        return _walk(value, options, path, private=private)
+        return _walk(value, options, path, concealed, private=private)
     if option.get("type") == "list" and option.get("elements") == "dict":
         if not isinstance(value, list):
             return _RefusedArguments(path, "a list of dictionaries")
@@ -76,7 +89,7 @@ def _known(
         for item in value:
             if not isinstance(item, dict):
                 return _RefusedArguments(path, "a list of dictionaries")
-            record = _walk(item, options, path, private=private)
+            record = _walk(item, options, path, concealed, private=private)
             if isinstance(record, _RefusedArguments):
                 return record
             records.append(record)
@@ -98,6 +111,7 @@ def _walk(
     params: dict[str, Any],
     spec: dict[str, Any],
     path: tuple[str, ...],
+    concealed: set[str],
     *,
     private: bool = False,
 ) -> dict[str, Any]:
@@ -109,6 +123,8 @@ def _walk(
             continue
         canonical = names.get(name)
         if canonical is None:
+            if private:
+                concealed.update(_secret_strings(value))
             result[name] = CONCEALED
             continue
         option = spec[canonical]
@@ -116,6 +132,7 @@ def _walk(
             value,
             option,
             (*path, canonical),
+            concealed,
             private=private or option.get("no_log", False),
         )
         if isinstance(walked, _RefusedArguments):
@@ -136,7 +153,9 @@ def conceal_arguments(
     Reserve core's ``_ansible_`` names at the root. Only suffixes in the running
     core's ``PASS_VARS`` pass through there. At each level exact names take
     precedence over aliases. Keep secrets out of keys because names can stay
-    visible. Unknown values become ``CONCEALED`` without inspecting them.
+    visible. Unknown values become ``CONCEALED``. Only under a ``no_log``
+    parent does the returned mapping carry their secret leaves privately
+    for registration.
 
     Walk native dictionaries and lists of dictionaries with suboptions,
     even empty schemas. Stop at the first wrong shape, including a bad list
@@ -165,8 +184,8 @@ def conceal_arguments(
     ``register_argument_secrets`` before returning to core.
 
     Neither input changes. Walked containers are new, but untouched values
-    can be shared. Copy them before editing. The helper keeps no request
-    state, registers no values, performs no I/O and emits no diagnostics.
+    can be shared. Copy them before editing. The helper keeps no global
+    request state, registers no values, performs no I/O and emits no diagnostics.
     It cannot protect earlier decoding errors, identify secrets in public
     fields, enforce product rules or sanitize responses.
 
@@ -177,7 +196,11 @@ def conceal_arguments(
         raise TypeError("params must be a dictionary")
     if not isinstance(argument_spec, dict):
         raise TypeError("argument_spec must be a dictionary")
-    return _walk(params, argument_spec, ())
+    concealed: set[str] = set()
+    result = _walk(params, argument_spec, (), concealed)
+    if concealed and not isinstance(result, _RefusedArguments):
+        return _ArgumentsWithSecrets(result, concealed)
+    return result
 
 
 def _secret_strings(value: Any) -> Iterator[str]:
@@ -222,8 +245,8 @@ def register_argument_secrets(module: AnsibleModule) -> None:
     and decoding secret-bearing open maps, before returning to core. On a
     wrong shape, call ``fail_json`` with the declared path and expected shape,
     empty arguments and no traceback. Otherwise follow declared names and
-    aliases, including descendants of a private parent. A secret contributes
-    nonempty strings and numbers as text, excluding
+    aliases, including unknown values concealed under a private parent.
+    A secret contributes nonempty strings and numbers as text, excluding
     keys, booleans and nulls. Products must protect converted and generated
     forms separately, including defaults and fallback values.
 
@@ -236,6 +259,9 @@ def register_argument_secrets(module: AnsibleModule) -> None:
             msg=module.params.message, invocation={"module_args": {}}, exception=""
         )
     values = set(_declared_secrets(module.params, module.argument_spec))
+    if isinstance(module.params, _ArgumentsWithSecrets):
+        values.update(module.params.concealed)
+        module.params.concealed.clear()
     module.no_log_values.update(values)
     if _secrets is not None:
         _secrets.register_secrets(values)
