@@ -17,7 +17,10 @@ import pytest
 from ansible.module_utils import basic
 from ansible.module_utils.common.parameters import PASS_VARS
 
-from ansible_collections.foundata.utils.plugins.module_utils import http_client
+from ansible_collections.foundata.utils.plugins.module_utils import (
+    arguments,
+    http_client,
+)
 from ansible_collections.foundata.utils.plugins.module_utils.arguments import CONCEALED
 from ansible_collections.foundata.utils.tests.unit.plugins.module_utils.loopback_server import (
     LoopbackServer,
@@ -115,6 +118,34 @@ def test_example_conceals_unknown_argument_before_any_request(
     assert result["failed"] and "extra" in result["msg"]
     assert result["invocation"]["module_args"]["extra"] == CONCEALED
     assert not calls
+
+
+def test_example_registers_the_walked_mapping_once_before_validation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    conceal = arguments.conceal_arguments
+    register = arguments.register_argument_secrets
+    walked = []
+    registered = []
+
+    def observe_walk(
+        params: dict[str, Any], argument_spec: dict[str, Any]
+    ) -> dict[str, Any]:
+        result = conceal(params, argument_spec)
+        walked.append(result)
+        return result
+
+    def observe_registration(module: basic.AnsibleModule) -> None:
+        assert not hasattr(module, "validator")
+        registered.append(module.params)
+        register(module)
+
+    monkeypatch.setattr(arguments, "conceal_arguments", observe_walk)
+    monkeypatch.setattr(arguments, "register_argument_secrets", observe_registration)
+    result, calls = run_example(monkeypatch, capsys, [], extra=RETURNED_SECRET)
+    assert result["failed"] and not calls
+    assert len(walked) == len(registered) == 1
+    assert registered[0] is walked[0]
 
 
 @pytest.mark.parametrize("mode", ["unchanged", "changed", "check"])
@@ -220,6 +251,25 @@ def digit_limit(request: pytest.FixtureRequest) -> Iterator[int]:
         yield sys.get_int_max_str_digits()
     finally:
         sys.set_int_max_str_digits(original)
+
+
+@pytest.mark.parametrize("option", ["timeout", "deadline"])
+def test_example_refuses_decimal_lists_before_logging(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    option: str,
+    digit_limit: int,
+) -> None:
+    for value in ([0, [1], digit_limit or 4300], [0, [], "F"], [0, [4, 5], 0]):
+        logged: list[str] = []
+        result, calls = run_example(
+            monkeypatch, capsys, [], logged=logged, **{option: value}
+        )
+        assert (
+            result["failed"] and option in result["msg"] and CONCEALED in result["msg"]
+        )
+        assert json.dumps(value) not in json.dumps(result)
+        assert not calls and not logged
 
 
 @pytest.mark.parametrize("option", ["timeout", "deadline"])

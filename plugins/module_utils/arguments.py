@@ -1,15 +1,17 @@
 # SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Conceal unknown values and refuse malformed containers before core validation.
+"""Conceal unknown values and refuse invalid argument shapes in the loader.
 
 Ansible can include the invocation in a validation failure or log it before
 the module can reject an option itself. Keep unknown names for diagnostics
 and replace their values. Under a no_log parent, retain their secret leaves
 for registration so core still masks matches in other fields.
 
-Refuse a wrong shape in the loader. Giving core a substitute can run child
-fallbacks or expose an unrelated value in a conversion error. Products own
-their loader, private action inputs, rules for open data and local refusals.
+Refuse malformed dictionaries and lists of dictionaries with suboptions
+(even an empty schema) and wrong native types at private open dictionaries.
+Giving core a substitute can run child fallbacks or expose an unrelated
+value in a conversion error. Products own their loader, private action
+inputs, rules for open data and local refusals.
 """
 
 from __future__ import annotations
@@ -160,17 +162,23 @@ def conceal_arguments(
     Walk native dictionaries and lists of dictionaries with suboptions,
     even empty schemas. Stop at the first wrong shape, including a bad list
     item or text, without parsing it. Preserve an optional null where core
-    skips the type check. Assign the returned mapping directly to
-    ``module.params`` and keep it through ``register_argument_secrets``.
-    Copying it loses the private refusal.
+    skips the type check.
 
     Leave open dictionaries and their text opaque, even malformed text.
     Refuse other non-null types at an open dictionary if it or a parent
     has ``no_log``. Otherwise replace them with ``CONCEALED``.
-    Preserve all other known input, including raw values,
-    public choice errors and lists without suboptions. With valid shapes,
-    core applies defaults and validates the arguments. Decide refusals by
-    name, shape or a private failure flag, never by marker equality.
+    Preserve all other known input, including raw values, public choice
+    errors and lists without suboptions. With valid shapes, core applies
+    defaults and validates the arguments. Decide refusals by name, shape
+    or a private failure flag, never by marker equality.
+
+    Assign the returned mapping directly to ``module.params`` and keep it
+    through ``register_argument_secrets``. Rebuilding a plain dictionary
+    or walking twice loses a pending refusal or saved private leaves.
+    Omitting the second call or skipping it on an empty mapping also
+    bypasses the refusal. If core receives that empty mapping, it has no
+    controller flags. Defaults and fallbacks can run with check mode off
+    and logging enabled, and the task can silently succeed.
 
     Supply only one spelling of an option. Giving both a name and its alias
     can change which value core validates. Whole-container comparisons such
@@ -242,16 +250,21 @@ def register_argument_secrets(module: AnsibleModule) -> None:
     """End a refused invocation or register supplied no_log values.
 
     Call in the loader after assigning the result of ``conceal_arguments``
-    and decoding secret-bearing open maps, before returning to core. On a
-    wrong shape, call ``fail_json`` with the declared path and expected shape,
-    empty arguments and no traceback. Otherwise follow declared names and
-    aliases, including unknown values concealed under a private parent.
+    and decoding secret-bearing open maps, before returning to core. For a
+    malformed dictionary or list of dictionaries with suboptions (even an
+    empty schema), or a wrong native type at a private open dictionary,
+    call ``fail_json`` with the declared path and expected shape, empty
+    arguments and no traceback. Otherwise follow declared names and aliases
+    and include unknown values concealed under a private parent.
     A secret contributes nonempty strings and numbers as text, excluding
     keys, booleans and nulls. Products must protect converted and generated
     forms separately, including defaults and fallback values.
 
-    Update the module's ``no_log_values`` and, where available, core's secret
-    registry for controller masking. Leave parameters and the spec unchanged.
+    Add the collected strings to the module's ``no_log_values`` and pass
+    them to core's secret registry where available. The 2.22.1 registry
+    strips surrounding spaces, tabs, carriage returns and newlines and
+    drops strings that are then empty.
+    Leave parameter values and the spec unchanged.
     """
     if isinstance(module.params, _RefusedArguments):
         # With traceback capture enabled, exception=None adds the call stack.

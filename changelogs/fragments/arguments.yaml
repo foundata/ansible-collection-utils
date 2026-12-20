@@ -1,10 +1,14 @@
 ---
 minor_changes:
   - >-
-    arguments - Use ``conceal_arguments`` and ``register_argument_secrets``
-    together in the module loader to replace unknown values with ``CONCEALED``
-    and refuse malformed containers before ansible-core validates or logs the
-    invocation. Supply native dictionaries and lists for options with suboptions
-    and use one spelling per option. Decode secret-bearing open maps before
-    registration. The helpers register supplied values of declared ``no_log``
-    options. Protect converted and generated forms separately.
+    arguments - Call ``conceal_arguments`` once in the module loader and always
+    call ``register_argument_secrets`` on the module with that same mapping,
+    even when empty. Together they replace unknown values with ``CONCEALED``
+    and refuse wrong shapes before ansible-core validates or logs the
+    invocation. This refusal covers dictionaries and lists of dictionaries
+    with suboptions (even an empty schema) and wrong native types at open
+    dictionaries marked ``no_log`` directly or through a parent. Supply native
+    containers and use one spelling per option. Decode secret-bearing open
+    maps before registration. Supplied ``no_log`` values include unknown
+    leaves under private parents, so core can mask matches in public text.
+    Protect converted and generated forms separately.
