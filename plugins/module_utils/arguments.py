@@ -8,17 +8,29 @@ replace only the value at that position. Registering the input as a secret
 would also hide equal public text elsewhere.
 
 Products own their loader, private action inputs, rules for open data and
-failure reporting. Keep declared secrets marked ``no_log=True`` so core can
-protect them after the walk.
+failure reporting. Mark declared secrets ``no_log=True`` and register them
+after concealment. One bad list item can interrupt core's own collection.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Iterator
+from types import ModuleType
+from typing import TYPE_CHECKING, Any
 
 from ansible.module_utils.common.parameters import PASS_VARS
 
-__all__ = ("CONCEALED", "conceal_arguments")
+if TYPE_CHECKING:
+    from ansible.module_utils.basic import AnsibleModule
+
+_secrets: ModuleType | None
+try:
+    from ansible.module_utils import secrets as _secrets
+except ImportError:
+    # Older cores mask the module result using only module.no_log_values.
+    _secrets = None
+
+__all__ = ("CONCEALED", "conceal_arguments", "register_argument_secrets")
 
 CONCEALED = "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER"
 """Replacement text. A public option can legitimately contain the same string."""
@@ -55,20 +67,25 @@ def _known(value: Any, option: dict[str, Any]) -> Any:
     return value
 
 
-def _walk(
-    params: dict[str, Any], spec: dict[str, Any], *, root: bool
-) -> dict[str, Any]:
+def _by_name(spec: dict[str, Any]) -> dict[str, Any]:
     aliases = {
         alias: option
         for option in spec.values()
         for alias in option.get("aliases") or ()
     }
+    return {**aliases, **spec}
+
+
+def _walk(
+    params: dict[str, Any], spec: dict[str, Any], *, root: bool
+) -> dict[str, Any]:
+    options = _by_name(spec)
     result = {}
     for name, value in params.items():
         if root and name.startswith(_PREFIX) and name[len(_PREFIX) :] in PASS_VARS:
             result[name] = value
             continue
-        option = spec.get(name, aliases.get(name))
+        option = options.get(name)
         result[name] = CONCEALED if option is None else _known(value, option)
     return result
 
@@ -101,9 +118,10 @@ def conceal_arguments(
     never by comparing a value to the replacement string.
 
     In the product loader, decode secret-bearing open map text before core
-    validates it. Otherwise core registers the whole string for ``no_log``
+    validates it. Otherwise core can register the whole string for ``no_log``
     and can leave individual values visible. Non-finite numbers are outside
     this helper's scope. Conceal them before core converts integer options.
+    Call ``register_argument_secrets`` on the module before returning to core.
 
     Neither input changes. Walked containers are new, but untouched values
     can be shared. Copy them before editing. The helper keeps no request
@@ -119,3 +137,57 @@ def conceal_arguments(
     if not isinstance(argument_spec, dict):
         raise TypeError("argument_spec must be a dictionary")
     return _walk(params, argument_spec, root=True)
+
+
+def _secret_strings(value: Any) -> Iterator[str]:
+    """Collect JSON values as core does for a declared secret, skipping keys."""
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from _secret_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _secret_strings(item)
+    elif isinstance(value, str):
+        if value:
+            yield value
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        yield str(value)
+
+
+def _declared_secrets(
+    params: dict[str, Any], spec: dict[str, Any], *, private: bool = False
+) -> Iterator[str]:
+    options = _by_name(spec)
+    for name, value in params.items():
+        option = options.get(name)
+        if option is None:
+            continue
+        protected = private or option.get("no_log", False)
+        children = option.get("options")
+        if children is None:
+            if protected:
+                yield from _secret_strings(value)
+            continue
+        # Skip refused list items even under a private parent. A bad item
+        # must neither contribute a secret nor hide its valid siblings.
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, dict):
+                yield from _declared_secrets(item, children, private=protected)
+
+
+def register_argument_secrets(module: AnsibleModule) -> None:
+    """Register supplied no_log values even when core cannot finish its scan.
+
+    Call in the loader after assigning the result of ``conceal_arguments``
+    and decoding secret-bearing open maps, before returning to core. Follow
+    declared names and aliases, including descendants of a private parent.
+    A secret contributes nonempty strings and numbers as text, excluding
+    keys, booleans and nulls. Core handles defaults and fallbacks.
+
+    Update the module's ``no_log_values`` and, where available, core's secret
+    registry for controller masking. Leave parameters and the spec unchanged.
+    """
+    values = set(_declared_secrets(module.params, module.argument_spec))
+    module.no_log_values.update(values)
+    if _secrets is not None:
+        _secrets.register_secrets(values)

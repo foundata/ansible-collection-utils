@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from ansible.module_utils import basic
@@ -23,6 +24,7 @@ from ansible.module_utils.common.parameters import PASS_VARS
 from ansible_collections.foundata.utils.plugins.module_utils.arguments import (
     CONCEALED,
     conceal_arguments,
+    register_argument_secrets,
 )
 from ansible_collections.foundata.utils.tests.integration.targets.arguments.library import (
     arguments_probe,
@@ -183,6 +185,7 @@ class ArgumentModule(basic.AnsibleModule):
     def _load_params(self) -> None:
         super()._load_params()
         self.params = conceal_arguments(self.params, self.argument_spec)
+        register_argument_secrets(self)
 
 
 def marker() -> str:
@@ -212,7 +215,10 @@ class Run:
         return self.result["invocation"]["module_args"]
 
     def check_privacy(
-        self, *refused: str, accepted: str | None = None, concealed_secret: bool = False
+        self,
+        *refused: str,
+        accepted: str | tuple[str, ...] = (),
+        concealed_secret: bool = False,
     ) -> None:
         # Check the whole transport, including new registrations, before
         # removing metadata or applying the controller's display mask.
@@ -221,7 +227,8 @@ class Run:
             assert value not in raw
             assert masked(value) == value
         announced = self.result.get("_ansible_new_secrets", [])
-        allowed = {accepted} if accepted is not None else set()
+        declared = (accepted,) if isinstance(accepted, str) else accepted
+        allowed = set(declared)
         if concealed_secret:
             # Core can register the replacement under a no_log parent.
             allowed.add(CONCEALED)
@@ -231,10 +238,10 @@ class Run:
         displayed = masked(json.dumps(visible))
         for value in refused:
             assert value not in displayed
-        if accepted is not None:
+        for value in declared:
             if secrets is not None:
-                assert accepted in announced and masked(accepted) != accepted
-            assert accepted not in displayed + self.stderr + self.log
+                assert value in announced and masked(value) != value
+            assert value not in displayed + self.stderr + self.log
 
 
 RunModule = Callable[..., Run]
@@ -429,6 +436,13 @@ def test_empty_options_still_require_native_containers(
     assert run.args[option] == ([] if option == "settings" else {})
 
 
+def spec_with_root_secret(*, secret_first: bool) -> dict[str, Any]:
+    spec = specification()
+    spec["items"]["options"]["child"] = {"type": "dict", "options": {}}
+    secret = {"key": {"type": "str", "no_log": True}}
+    return {**secret, **spec} if secret_first else {**spec, **secret}
+
+
 @pytest.mark.parametrize("secret_first", [False, True])
 @pytest.mark.parametrize(
     "values",
@@ -443,10 +457,7 @@ def test_empty_options_still_require_native_containers(
 def test_refused_containers_preserve_core_secret_collection(
     values: dict[str, Any], secret_first: bool
 ) -> None:
-    spec = specification()
-    spec["items"]["options"]["child"] = {"type": "dict", "options": {}}
-    secret = {"key": {"type": "str", "no_log": True}}
-    spec = {**secret, **spec} if secret_first else {**spec, **secret}
+    spec = spec_with_root_secret(secret_first=secret_first)
     key = marker()
     params = conceal_arguments({**values, "key": key}, spec)
     result = ArgumentSpecValidator(spec).validate(params)
@@ -567,6 +578,104 @@ def test_probe_checks_fixed_field_before_registration(
         assert "items.extra" in run.result["msg"]
         assert run.args["items"][0]["extra"] == CONCEALED
         run.check_privacy(refused, accepted=accepted)
+
+
+def test_registration_adds_only_declared_values_before_validation() -> None:
+    previous, leaf, open_value, unknown = (marker() for _index in range(4))
+    spec = specification()
+    spec["items"]["options"]["key"] = {
+        "type": "str",
+        "aliases": ["ref"],
+        "no_log": True,
+    }
+    params = conceal_arguments(
+        {
+            "items": [None, {"ref": leaf, "extra": unknown}],
+            "private": {"field": [open_value, 654321987, None, False, ""]},
+            "extra": unknown,
+            "public": unknown,
+        },
+        spec,
+    )
+    original = deepcopy((params, spec))
+    module = Mock(
+        spec=basic.AnsibleModule,
+        argument_spec=spec,
+        params=params,
+        no_log_values={previous},
+    )
+    register_argument_secrets(module)
+    assert module.no_log_values == {previous, leaf, open_value, "654321987"}
+    assert masked(unknown) == unknown
+    assert (module.params, module.argument_spec) == original
+
+
+def test_probe_protects_token_when_core_drops_a_bad_item(run_module: RunModule) -> None:
+    token, refused = marker(), marker()
+    run = run_module(
+        entry_point=arguments_probe.main, items=[f"name={refused}"], token=token
+    )
+    assert run.result["failed"] and "names" not in run.result
+    assert "Invoked" not in run.log and run.args["items"] == []
+    run.check_privacy(refused, accepted=token)
+
+
+@pytest.mark.parametrize("secret_first", [False, True])
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"settings": []},
+        {"items": {}},
+        {"items": [7]},
+        {"items": 'child="{},name=second"'},
+    ],
+)
+def test_malformed_container_never_exposes_a_root_secret(
+    run_module: RunModule, values: dict[str, Any], secret_first: bool
+) -> None:
+    spec = spec_with_root_secret(secret_first=secret_first)
+    # Use distinct values so a registration in the control cannot mask a leak.
+    plain_key, wrapped_key = marker(), marker()
+    plain = run_module(
+        module_type=basic.AnsibleModule, spec=spec, key=plain_key, **values
+    )
+    wrapped = run_module(spec=spec, key=wrapped_key, **values)
+    assert plain.result["failed"] and wrapped.result["failed"]
+    assert "Invoked" not in plain.log + wrapped.log
+    # Core finishes its scan for a single map or a list of maps. Its scan
+    # can fail for a bad item or a quoted list, losing even unrelated secrets.
+    if values in ({"settings": []}, {"items": {}}):
+        plain.check_privacy(accepted=plain_key)
+    wrapped.check_privacy(accepted=wrapped_key)
+
+
+@pytest.mark.parametrize("private_parent", [False, True])
+def test_bad_item_preserves_sibling_secrets_and_skips_unknowns(
+    run_module: RunModule, private_parent: bool
+) -> None:
+    spec = specification()
+    spec["items"].update(aliases=["records"], no_log=private_parent)
+    spec["items"]["options"]["key"] = {
+        "type": "str",
+        "aliases": ["credential"],
+        "no_log": not private_parent,
+    }
+    spec["settings"]["options"]["children"] = spec["items"]
+    first, last, nested, unknown, refused = (marker() for _index in range(5))
+    run = run_module(
+        spec=spec,
+        private={"values": [nested, None, False, ""]},
+        config={
+            "records": [
+                {"credential": first, "extra": unknown},
+                [refused],
+                {"key": last},
+            ]
+        },
+    )
+    assert run.result["failed"] and not run.operated
+    assert "Invoked" not in run.log
+    run.check_privacy(unknown, refused, accepted=(first, last, nested))
 
 
 @pytest.mark.parametrize("form", ["native", "fields", "json"])

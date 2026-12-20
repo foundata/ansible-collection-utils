@@ -53,6 +53,7 @@ from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.foundata.utils.plugins.module_utils.arguments import (
     CONCEALED,
     conceal_arguments,
+    register_argument_secrets,
 )
 
 
@@ -75,6 +76,7 @@ class ArgumentModule(AnsibleModule):
                 msg="Probe field was left visible. Check the argument loader.",
                 exception=None,
             )
+        register_argument_secrets(self)
 
 
 def main() -> None:
