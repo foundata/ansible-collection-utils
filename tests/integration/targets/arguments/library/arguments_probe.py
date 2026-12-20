@@ -70,7 +70,12 @@ class ArgumentModule(AnsibleModule):
         self.params = conceal_arguments(self.params, self.argument_spec)
         # Registration can strip invocation. Check the probe's fixed field
         # here and keep both inputs out of the failure before registration.
-        if check_extra and self.params["items"][0].get("extra") != CONCEALED:
+        # A shape refusal leaves no arguments to inspect.
+        if (
+            check_extra
+            and self.params
+            and self.params["items"][0].get("extra") != CONCEALED
+        ):
             self.params = {}
             self.fail_json(
                 msg="Probe field was left visible. Check the argument loader.",

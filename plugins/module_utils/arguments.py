@@ -1,15 +1,15 @@
 # SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Conceal unknown values and malformed containers before core validates or logs them.
+"""Conceal unknown values and refuse malformed containers before core validation.
 
 Ansible can include the invocation in a validation failure or log it before
-the module can reject an option itself. Keep each name for diagnostics and
-replace only the value at that position. Registering the input as a secret
-would also hide equal public text elsewhere.
+the module can reject an option itself. Keep unknown names for diagnostics
+and replace their values. Registering those values as secrets would also
+hide equal public text elsewhere.
 
-Products own their loader, private action inputs, rules for open data and
-failure reporting. Mark declared secrets ``no_log=True`` and register them
-after concealment. One bad list item can interrupt core's own collection.
+Refuse a wrong shape in the loader. Giving core a substitute can run child
+fallbacks or expose an unrelated value in a conversion error. Products own
+their loader, private action inputs, rules for open data and local refusals.
 """
 
 from __future__ import annotations
@@ -38,62 +38,81 @@ CONCEALED = "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER"
 _PREFIX = "_ansible_"
 
 
-def _known(value: Any, option: dict[str, Any]) -> Any:
+class _RefusedArguments(dict[str, Any]):
+    """Carry only the first shape error across the loader's two calls."""
+
+    def __init__(self, path: tuple[str, ...], expected: str) -> None:
+        super().__init__()
+        self.message = f"Invalid shape for '{'.'.join(path)}'. Supply {expected}."
+
+
+def _known(value: Any, option: dict[str, Any], path: tuple[str, ...]) -> Any:
     options = option.get("options")
-    if value is None:
+    if options is None:
+        # Only the product knows the keys and encoding of an open map.
+        if (
+            option.get("type") == "dict"
+            and value is not None
+            and not isinstance(value, (dict, str))
+        ):
+            return CONCEALED
+        return value
+    # Core skips type validation for an optional null without a default.
+    if value is None and not option.get("required") and option.get("default") is None:
         return None
     if option.get("type") == "dict":
-        if options is None:
-            # Only the product knows the keys and encoding of an open map.
-            return value if isinstance(value, (dict, str)) else CONCEALED
-        if isinstance(value, dict):
-            return _walk(value, options, root=False)
-        # Core collects secrets from either a map or a list of maps. An
-        # empty list fails dict conversion and gives child fallbacks no
-        # parent to write to, even before core checks the parent's type.
-        return []
-    if (
-        option.get("type") == "list"
-        and option.get("elements") == "dict"
-        and options is not None
-    ):
+        if not isinstance(value, dict):
+            return _RefusedArguments(path, "a dictionary")
+        return _walk(value, options, path)
+    if option.get("type") == "list" and option.get("elements") == "dict":
         if not isinstance(value, list):
-            # Likewise, an empty map passes collection but fails list conversion.
-            return {}
-        return [
-            _walk(item, options, root=False) if isinstance(item, dict) else CONCEALED
-            for item in value
-        ]
+            return _RefusedArguments(path, "a list of dictionaries")
+        records = []
+        for item in value:
+            if not isinstance(item, dict):
+                return _RefusedArguments(path, "a list of dictionaries")
+            record = _walk(item, options, path)
+            if isinstance(record, _RefusedArguments):
+                return record
+            records.append(record)
+        return records
     return value
 
 
-def _by_name(spec: dict[str, Any]) -> dict[str, Any]:
+def _canonical_names(spec: dict[str, Any]) -> dict[str, str]:
     aliases = {
-        alias: option
-        for option in spec.values()
+        alias: name
+        for name, option in spec.items()
         for alias in option.get("aliases") or ()
     }
-    return {**aliases, **spec}
+    aliases.update({name: name for name in spec})
+    return aliases
 
 
 def _walk(
-    params: dict[str, Any], spec: dict[str, Any], *, root: bool
+    params: dict[str, Any], spec: dict[str, Any], path: tuple[str, ...]
 ) -> dict[str, Any]:
-    options = _by_name(spec)
+    names = _canonical_names(spec)
     result = {}
     for name, value in params.items():
-        if root and name.startswith(_PREFIX) and name[len(_PREFIX) :] in PASS_VARS:
+        if not path and name.startswith(_PREFIX) and name[len(_PREFIX) :] in PASS_VARS:
             result[name] = value
             continue
-        option = options.get(name)
-        result[name] = CONCEALED if option is None else _known(value, option)
+        canonical = names.get(name)
+        if canonical is None:
+            result[name] = CONCEALED
+            continue
+        walked = _known(value, spec[canonical], (*path, canonical))
+        if isinstance(walked, _RefusedArguments):
+            return walked
+        result[name] = walked
     return result
 
 
 def conceal_arguments(
     params: dict[str, Any], argument_spec: dict[str, Any]
 ) -> dict[str, Any]:
-    """Conceal unknown values and malformed containers in a fresh mapping.
+    """Conceal unknown values or return an empty mapping carrying a refusal.
 
     Call once on the decoded JSON arguments inside the product's loader,
     before validation, secret registration, invocation logging or results.
@@ -101,23 +120,21 @@ def conceal_arguments(
     Invalid specifications and custom Python protocols are outside the contract.
     Reserve core's ``_ansible_`` names at the root. Only suffixes in the running
     core's ``PASS_VARS`` pass through there. At each level exact names take
-    precedence over aliases. All supplied names stay visible, so keep secrets
-    out of keys. Unknown values become ``CONCEALED`` without inspecting them.
+    precedence over aliases. Keep secrets out of keys because names can stay
+    visible. Unknown values become ``CONCEALED`` without inspecting them.
 
     Walk native dictionaries and lists of dictionaries with suboptions,
-    even empty schemas. Refuse text at these positions without parsing it,
-    including text in individual list items. Replace a malformed dictionary
-    with an empty list and a malformed list with an empty dictionary so
-    core can collect secrets before refusing the shape. The empty list
-    also prevents child fallbacks from writing to a malformed dictionary.
-    Replace bad list items with ``CONCEALED`` in place, keeping valid siblings
-    in order. Core may drop these items and report the replacement type.
+    even empty schemas. Stop at the first wrong shape, including a bad list
+    item or text, without parsing it. Preserve an optional null where core
+    skips the type check. Assign the returned mapping directly to
+    ``module.params`` and keep it through ``register_argument_secrets``.
+    Copying it loses the private refusal.
 
     Leave open dictionaries and their text opaque, even malformed text.
     At open dictionary positions replace other non-null types with
-    ``CONCEALED``. Preserve declared nulls and all other known input, including
-    raw values, public choice errors and lists without suboptions. Core
-    still applies defaults and validates the arguments. Decide refusals by
+    ``CONCEALED``. Preserve all other known input, including raw values,
+    public choice errors and lists without suboptions. With valid shapes,
+    core applies defaults and validates the arguments. Decide refusals by
     name, shape or a private failure flag, never by marker equality.
 
     Supply only one spelling of an option. Giving both a name and its alias
@@ -127,10 +144,9 @@ def conceal_arguments(
 
     Decode secret-bearing open map text in the product loader, including
     under aliases. Registering a whole string can leave converted values
-    visible. Guard integer options against non-finite numbers, including
-    text forms, before core converts them. Call ``register_argument_secrets``
-    before returning to core. A bad list item can interrupt core's own
-    collection of unrelated secrets.
+    visible. Guard against non-finite numbers and scalar conversions that
+    overflow or exceed Python's integer digit limit. Always call
+    ``register_argument_secrets`` before returning to core.
 
     Neither input changes. Walked containers are new, but untouched values
     can be shared. Copy them before editing. The helper keeps no request
@@ -145,7 +161,7 @@ def conceal_arguments(
         raise TypeError("params must be a dictionary")
     if not isinstance(argument_spec, dict):
         raise TypeError("argument_spec must be a dictionary")
-    return _walk(params, argument_spec, root=True)
+    return _walk(params, argument_spec, ())
 
 
 def _secret_strings(value: Any) -> Iterator[str]:
@@ -166,36 +182,43 @@ def _secret_strings(value: Any) -> Iterator[str]:
 def _declared_secrets(
     params: dict[str, Any], spec: dict[str, Any], *, private: bool = False
 ) -> Iterator[str]:
-    options = _by_name(spec)
+    names = _canonical_names(spec)
     for name, value in params.items():
-        option = options.get(name)
-        if option is None:
+        canonical = names.get(name)
+        if canonical is None:
             continue
+        option = spec[canonical]
         protected = private or option.get("no_log", False)
         children = option.get("options")
         if children is None:
             if protected:
                 yield from _secret_strings(value)
             continue
-        # Skip refused list items even under a private parent. A bad item
-        # must neither contribute a secret nor hide its valid siblings.
         for item in value if isinstance(value, list) else [value]:
             if isinstance(item, dict):
                 yield from _declared_secrets(item, children, private=protected)
 
 
 def register_argument_secrets(module: AnsibleModule) -> None:
-    """Register supplied no_log values even when core cannot finish its scan.
+    """End a refused invocation or register supplied no_log values.
 
     Call in the loader after assigning the result of ``conceal_arguments``
-    and decoding secret-bearing open maps, before returning to core. Follow
-    declared names and aliases, including descendants of a private parent.
-    A secret contributes nonempty strings and numbers as text, excluding
-    keys, booleans and nulls. Core handles defaults and fallbacks.
+    and decoding secret-bearing open maps, before returning to core. On a
+    wrong shape, call ``fail_json`` with the declared path and expected shape,
+    empty arguments and no traceback. Otherwise follow declared names and
+    aliases, including descendants of a private parent. A secret contributes
+    nonempty strings and numbers as text, excluding
+    keys, booleans and nulls. Products must protect converted and generated
+    forms separately, including defaults and fallback values.
 
     Update the module's ``no_log_values`` and, where available, core's secret
     registry for controller masking. Leave parameters and the spec unchanged.
     """
+    if isinstance(module.params, _RefusedArguments):
+        # With traceback capture enabled, exception=None adds the call stack.
+        module.fail_json(
+            msg=module.params.message, invocation={"module_args": {}}, exception=""
+        )
     values = set(_declared_secrets(module.params, module.argument_spec))
     module.no_log_values.update(values)
     if _secrets is not None:
