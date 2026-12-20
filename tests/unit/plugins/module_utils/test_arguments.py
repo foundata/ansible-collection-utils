@@ -71,10 +71,10 @@ def test_walk_preserves_spelling_order_and_controller_scope() -> None:
         "public": "kept",
         "extra": [{"nested": "private"}],
         "settings": {"label": "blue", "inner": {"extra": None}},
-        "config": "name=red,_ansible_check_mode=private",
+        "config": {"name": "red", "_ansible_check_mode": "private"},
         "items": [
             {"name": "one", "extra": "private"},
-            "label=two,extra=private",
+            {"label": "two", "extra": "private"},
             7,
             None,
             ["private"],
@@ -138,9 +138,6 @@ def test_open_and_unstructured_values_keep_their_representation() -> None:
     assert result == params
     assert result["enabled"] is False
     assert isinstance(result["count"], int) and not isinstance(result["count"], bool)
-    assert conceal_arguments({"items": "name=a,bad,name=b"}, spec) == {
-        "items": [{"name": "a"}, CONCEALED, {"name": "b"}]
-    }
 
 
 def test_empty_list_item_schema_conceals_every_value() -> None:
@@ -156,31 +153,22 @@ def test_unknown_values_are_replaced_without_descent(value: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    "name,value",
+    "name,value,replacement",
     [
-        ("free", "broken"),
-        ("free", ["private"]),
-        ("settings", "label=red malformed"),
-        ("settings", 7),
-        ("items", {"name": "private"}),
-        ("items", 7),
-        ("items", '{"name":"one"},{"name":"two"}'),
+        ("free", ["private"], CONCEALED),
+        ("settings", "label=red", []),
+        ("settings", 7, []),
+        ("settings", [{"label": "private"}], []),
+        ("items", {"name": "private"}, {}),
+        ("items", 7, {}),
+        ("items", "name=one,name=two", {}),
+        ("items", ["name=one", {"name": "two"}], [CONCEALED, {"name": "two"}]),
     ],
 )
-def test_bad_containers_are_replaced_as_a_unit(name: str, value: Any) -> None:
-    assert conceal_arguments({name: value}, specification()) == {name: CONCEALED}
-
-
-def test_dictionary_text_cannot_emit_parser_warnings(
-    recwarn: pytest.WarningsRecorder,
+def test_bad_containers_are_replaced_as_a_unit(
+    name: str, value: Any, replacement: Any
 ) -> None:
-    # Core also accepts Python dictionary literals, including escapes
-    # that the interpreter can warn about before core returns a value.
-    params = {"settings": r"{'extra': '\q'}"}
-    assert conceal_arguments(params, specification()) == {
-        "settings": {"extra": CONCEALED}
-    }
-    assert not recwarn
+    assert conceal_arguments({name: value}, specification()) == {name: replacement}
 
 
 @pytest.mark.parametrize("value", [None, "private", ["private"], 1])
@@ -274,7 +262,6 @@ def run_module(
         module_type: type[basic.AnsibleModule] = ArgumentModule,
         entry_point: Callable[[], None] | None = None,
         spec: dict[str, Any] | None = None,
-        required_if: list[list[Any]] | None = None,
         tracebacks: bool = True,
         inject: bool = True,
         **values: Any,
@@ -304,7 +291,6 @@ def run_module(
                 pytest.fail("The probe returned without a module result")
             module = module_type(
                 argument_spec=specification() if spec is None else spec,
-                required_if=required_if,
                 supports_check_mode=True,
             )
             if "extra" in (module.params.get("settings") or {}):
@@ -347,18 +333,17 @@ def run_module(
         ("free", "bad", False),
         ("free", 7, False),
         ("free", ["bad"], False),
-        ("settings", "name=red", True),
+        ("config", {"name": "red"}, True),
         ("settings", {"label": "red"}, True),
         ("settings", {"inner": {"extra": "bad"}}, False),
-        ("settings", "broken", False),
+        ("settings", {"inner": []}, False),
         ("settings", 7, False),
         ("settings", [], False),
         ("items", None, True),
         ("items", [], True),
-        ("items", [{"name": "one"}, "name=two"], True),
-        ("items", "name=one,name=two", True),
-        ("items", '{"name":"one"},{"name":"two"}', False),
-        ("items", "name=one,bad", False),
+        ("items", [{"name": "one"}, {"label": "two"}], True),
+        ("items", [{"name": "one"}, {"extra": "bad"}], False),
+        ("items", [{"name": "one"}, []], False),
         ("items", [{"name": "one"}, None], False),
         ("items", [{"name": "one"}, 7], False),
         ("items", {"name": "one"}, False),
@@ -378,58 +363,95 @@ def test_core_acceptance_and_conversion_survive_the_walk(
         # Core can try a membership test on the integer in set_fallbacks
         # before it reports this shape error. The loader must still fail JSON.
         assert option == "settings" and value == 7 and "int" in str(error)
-        assert wrapped.result["failed"] and wrapped.args["settings"] == CONCEALED
+        assert wrapped.result["failed"] and wrapped.args["settings"] == []
         return
     assert control.operated is valid
     if valid:
         assert wrapped.args == control.args
     else:
         assert control.result["failed"] and wrapped.result["failed"]
-        # Core's first error for a malformed suboption container comes from
-        # the dictionary probe during no_log collection, before type checking.
         assert option in wrapped.args
         assert option in wrapped.result["msg"] or "dict" in wrapped.result["msg"]
 
 
 @pytest.mark.parametrize(
-    "text,child,valid",
+    "option,value",
     [
-        ('child="{},name=second"', {"type": "dict", "options": {}}, False),
-        (
-            'child="{},name=second"',
-            {"type": "list", "elements": "dict", "options": {}},
-            False,
-        ),
-        (
-            """child='inner="{},name=second"'""",
-            {"type": "dict", "options": {"inner": {"type": "dict", "options": {}}}},
-            False,
-        ),
-        ("child={},name=second", {"type": "dict", "options": {}}, True),
-        ('child="{},name=second"', {"type": "dict"}, True),
-        (
-            'sub="{},name=second"',
-            {"type": "dict", "options": {}, "aliases": ["sub"]},
-            True,
-        ),
+        ("settings", "label=synthetic-refused"),
+        ("config", '{"name":"synthetic-refused"}'),
+        ("settings", {"inner": "extra=synthetic-refused"}),
+        ("items", "name=first,name=synthetic-refused"),
+        ("items", 'child="{},name=synthetic-refused"'),
+        ("items", [{"name": "first"}, "label=synthetic-refused", {"name": "last"}]),
+        ("settings", {"records": "name=synthetic-refused"}),
+        ("settings", {"records": ["label=synthetic-refused"]}),
+        ("settings", {"alt": 'inner="extra=synthetic-refused" inner={}'}),
+        ("settings", {"alt": r'{"token":"synthetic-refused\u0041suffix"}'}),
+        ("settings", {"alt": r"{'token':'synthetic-refused\q'}"}),
     ],
 )
-def test_list_text_preserves_recursive_whole_dictionary_check(
-    run_module: RunModule, text: str, child: dict[str, Any], valid: bool
+def test_closed_container_text_is_refused_without_parsing(
+    run_module: RunModule, recwarn: pytest.WarningsRecorder, option: str, value: Any
 ) -> None:
     spec = specification()
-    spec["items"]["options"]["child"] = child
-    control = run_module(module_type=basic.AnsibleModule, spec=spec, items=text)
-    wrapped = run_module(spec=spec, items=text)
-    assert control.operated is wrapped.operated is valid
-    if valid:
-        for run in (control, wrapped):
-            first, second = run.args["items"]
-            assert first["child"] == {} and second["name"] == "second"
-        assert wrapped.args == control.args
-    else:
-        assert control.result["failed"] and wrapped.result["failed"]
-        assert conceal_arguments({"items": text}, spec) == {"items": CONCEALED}
+    spec["items"]["options"]["child"] = {"type": "dict", "options": {}}
+    spec["settings"]["options"].update(
+        records=spec["items"],
+        child={
+            "type": "dict",
+            "aliases": ["alt"],
+            "options": {
+                "inner": {"type": "dict", "options": {}},
+                "token": {"type": "str", "no_log": True},
+            },
+        },
+    )
+    run = run_module(spec=spec, **{option: value}, _ansible_ignore_unknown_opts=True)
+    assert run.result["failed"] and not run.operated
+    assert "Invoked" not in run.log and not recwarn
+    run.check_privacy("synthetic-refused")
+    if isinstance(value, list):
+        assert run.args["items"] == [
+            {"name": "first", "child": None},
+            {"name": "last", "child": None},
+        ]
+
+
+@pytest.mark.parametrize("value", ["{}", ""])
+@pytest.mark.parametrize("option", ["settings", "items"])
+def test_empty_options_still_require_native_containers(
+    run_module: RunModule, option: str, value: str
+) -> None:
+    spec = specification()
+    spec[option]["options"] = {}
+    run = run_module(spec=spec, **{option: value})
+    assert run.result["failed"]
+    assert run.args[option] == ([] if option == "settings" else {})
+
+
+@pytest.mark.parametrize("secret_first", [False, True])
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"settings": []},
+        {"settings": "label=red"},
+        {"items": {}},
+        {"items": 'child="{},name=second"'},
+        {"settings": {"inner": 42}},
+    ],
+)
+def test_refused_containers_preserve_core_secret_collection(
+    values: dict[str, Any], secret_first: bool
+) -> None:
+    spec = specification()
+    spec["items"]["options"]["child"] = {"type": "dict", "options": {}}
+    secret = {"key": {"type": "str", "no_log": True}}
+    spec = {**secret, **spec} if secret_first else {**spec, **secret}
+    key = marker()
+    params = conceal_arguments({**values, "key": key}, spec)
+    result = ArgumentSpecValidator(spec).validate(params)
+    assert result.error_messages
+    assert result._no_log_values == {key}
 
 
 def test_bad_dictionary_with_child_fallback_fails_without_changing_spec(
@@ -454,7 +476,7 @@ def test_bad_dictionary_with_child_fallback_fails_without_changing_spec(
     bad = run_module(spec=spec, settings=[{"mode": refused}])
     assert bad.result["failed"]
     bad.check_privacy(refused)
-    for settings, expected in (({}, "blue"), ("mode=green", "green")):
+    for settings, expected in (({}, "blue"), ({"mode": "green"}, "green")):
         control = run_module(
             module_type=basic.AnsibleModule, spec=spec, settings=settings
         )
@@ -465,53 +487,34 @@ def test_bad_dictionary_with_child_fallback_fails_without_changing_spec(
     assert spec == original
 
 
-@pytest.mark.parametrize(
-    "child,comparison,valid",
-    [
-        ("mode=on", {"mode": "on"}, True),
-        ("mode=on", "mode=on", False),
-        ({"mode": "on"}, {"mode": "on"}, False),
-        ({"mode": "on"}, "mode=on", True),
-    ],
-)
-def test_parent_dependency_sees_original_child(
-    run_module: RunModule, child: Any, comparison: Any, valid: bool
+@pytest.mark.parametrize("option", ["settings", "items"])
+@pytest.mark.parametrize("item", [False, True])
+def test_child_fallback_cannot_turn_refused_text_into_an_exception(
+    run_module: RunModule, option: str, item: bool
 ) -> None:
     spec = specification()
-    spec["settings"]["options"]["child"] = {
-        "type": "dict",
-        "options": {"mode": {"type": "str"}},
-    }
-    spec["confirm"] = {"type": "bool"}
-    params = {
-        "spec": spec,
-        "settings": {"child": child},
-        "required_if": [["settings", {"child": comparison}, ["confirm"]]],
-    }
+    spec[option]["options"]["mode"] = {"type": "str", "fallback": (str, ["blue"])}
+    refused = marker()
+    text = f"mode={refused}"
+    run = run_module(spec=spec, **{option: [text] if item else text})
+    assert run.result["failed"] and not run.operated
+    run.check_privacy(refused)
+
+
+@pytest.mark.parametrize("mode,valid", [("on", False), ("off", True)])
+def test_scalar_dependency_on_a_suboption_survives_the_walk(
+    run_module: RunModule, mode: str, valid: bool
+) -> None:
+    spec = specification()
+    spec["settings"]["options"]["confirm"] = {"type": "bool"}
+    spec["settings"]["required_if"] = [["label", "on", ["confirm"]]]
+    params = {"spec": spec, "settings": {"name": mode}}
     control = run_module(module_type=basic.AnsibleModule, **params)
     wrapped = run_module(**params)
     assert control.operated is wrapped.operated is valid
     assert wrapped.args == control.args
     if not valid:
         assert wrapped.result["failed"] and "confirm" in wrapped.result["msg"]
-
-
-@pytest.mark.parametrize("items", ["name=a,name=b", ["name=a", "name=b"]])
-def test_nested_list_text_survives_only_where_nothing_was_concealed(
-    run_module: RunModule, items: Any
-) -> None:
-    spec = specification()
-    spec["settings"]["options"]["records"] = spec["items"]
-    params = {"settings": {"records": items}}
-    assert conceal_arguments(params, spec) == params
-    refused = marker()
-    # A duplicate key can leave the literal marker as the parsed value.
-    # Restoring the original text would also restore the earlier value.
-    text = f"extra={refused} extra={CONCEALED}"
-    wrapped = run_module(spec=spec, settings={"records": items, "inner": text})
-    assert wrapped.result["failed"]
-    assert wrapped.args["settings"]["inner"] == {"extra": CONCEALED}
-    wrapped.check_privacy(refused)
 
 
 @pytest.mark.parametrize("value", ["X", "Q7", "R8?"])
@@ -611,7 +614,13 @@ def test_declared_secret_is_protected_without_a_secret_parent(
     run.check_privacy(refused, accepted=accepted)
 
 
-@pytest.mark.parametrize("value", ["X", "Q7", "R8?", 7])
+@pytest.mark.parametrize("value", ["broken", "a=one", "{", ""])
+def test_open_dictionary_text_is_opaque_even_when_malformed(value: str) -> None:
+    params = {"free": value, "private": value}
+    assert conceal_arguments(params, specification()) == params
+
+
+@pytest.mark.parametrize("value", [7, False])
 def test_bad_open_secret_map_is_replaced_before_registration(
     run_module: RunModule, value: Any
 ) -> None:
@@ -707,7 +716,7 @@ def test_bad_parents_stay_private_alongside_other_errors(
         **({"extra": unknown, "state": "typo"} if unrelated else {}),
     )
     assert run.result["failed"] and not run.operated
-    assert run.args["free"] == run.args["settings"] == CONCEALED
+    assert run.args["free"] == CONCEALED and run.args["settings"] == []
     if unrelated:
         assert "dict" in run.result["msg"] and run.args["state"] == "typo"
         assert run.args["extra"] == CONCEALED

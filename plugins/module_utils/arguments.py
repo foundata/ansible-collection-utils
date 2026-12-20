@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Conceal refused argument values before core validates or logs them.
+"""Conceal unknown values and malformed containers before core validates or logs them.
 
 Ansible can include the invocation in a validation failure or log it before
 the module can reject an option itself. Keep each name for diagnostics and
@@ -14,11 +14,9 @@ protect them after the walk.
 
 from __future__ import annotations
 
-import warnings
 from typing import Any
 
 from ansible.module_utils.common.parameters import PASS_VARS
-from ansible.module_utils.common.validation import check_type_dict, check_type_list
 
 __all__ = ("CONCEALED", "conceal_arguments")
 
@@ -28,149 +26,57 @@ CONCEALED = "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER"
 _PREFIX = "_ansible_"
 
 
-def _parse_dictionary(value: Any) -> dict[str, Any] | None:
-    try:
-        if isinstance(value, str):
-            # Core falls back to literal_eval. Python can warn about escapes
-            # in an input string before we have concealed the refused values.
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", SyntaxWarning)
-                warnings.simplefilter("ignore", DeprecationWarning)
-                parsed = check_type_dict(value)
-        else:
-            parsed = check_type_dict(value)
-    except (TypeError, ValueError):
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
-def _dictionary(
-    value: Any, options: dict[str, Any] | None, *, keep_text: bool
-) -> tuple[Any, bool]:
-    parsed = _parse_dictionary(value)
-    if parsed is None:
-        return CONCEALED, True
-    # An open map keeps its original representation for product validation.
-    # An empty suboption spec declares no legal keys.
-    if options is None:
-        return value, False
-    result, replaced = _walk(parsed, options, root=False)
-    if keep_text and isinstance(value, str) and not replaced:
-        return value, False
-    return result, replaced
-
-
-def _passes_dictionary_probe(value: Any, options: dict[str, Any]) -> bool:
-    # During no_log collection core treats both container types as one
-    # dictionary or a native list of them. Nested aliases are still unresolved.
-    for item in value if isinstance(value, list) else [value]:
-        parsed = _parse_dictionary(item)
-        if parsed is None:
-            return False
-        for name, option in options.items():
-            child = parsed.get(name)
-            nested = option.get("options")
-            if child is None or nested is None:
-                continue
-            if option.get("type") == "dict" or (
-                option.get("type") == "list" and option.get("elements") == "dict"
-            ):
-                if not _passes_dictionary_probe(child, nested):
-                    return False
-    return True
-
-
-def _dictionaries(
-    value: Any, options: dict[str, Any], *, keep_text: bool
-) -> tuple[Any, bool]:
-    if not isinstance(value, (list, str)):
-        return CONCEALED, True
-    try:
-        items = check_type_list(value)
-    except (TypeError, ValueError):
-        return CONCEALED, True
-    result = []
-    replaced = False
-    for item in items:
-        walked, changed = _dictionary(
-            item, options, keep_text=keep_text and isinstance(value, list)
-        )
-        result.append(walked)
-        replaced |= changed
-    if isinstance(value, list):
-        return result, replaced
-    # Before splitting list text, core probes it as one dictionary when
-    # collecting no_log values. A quoted comma can make a child invalid
-    # only in that first parse. A bad item in the split list already
-    # preserves the refusal and the positions of its valid siblings.
-    if (
-        len(items) > 1
-        and all(isinstance(item, dict) for item in result)
-        and not _passes_dictionary_probe(value, options)
-    ):
-        return CONCEALED, True
-    if keep_text and not replaced:
-        return value, False
-    return result, replaced
-
-
-def _known(value: Any, option: dict[str, Any], *, keep_text: bool) -> tuple[Any, bool]:
-    if value is None:
-        return None, False
+def _known(value: Any, option: dict[str, Any]) -> Any:
     options = option.get("options")
+    if value is None:
+        return None
     if option.get("type") == "dict":
-        result, replaced = _dictionary(value, options, keep_text=keep_text)
-        if (
-            options is not None
-            and replaced
-            and not isinstance(result, dict)
-            and any("fallback" in child for child in options.values())
-        ):
-            # Core applies child fallbacks before checking the parent type.
-            # An empty list still fails dict conversion but has no elements
-            # for set_fallbacks to assign to.
-            return [], True
-        return result, replaced
+        if options is None:
+            # Only the product knows the keys and encoding of an open map.
+            return value if isinstance(value, (dict, str)) else CONCEALED
+        if isinstance(value, dict):
+            return _walk(value, options, root=False)
+        # Core collects secrets from either a map or a list of maps. An
+        # empty list fails dict conversion and gives child fallbacks no
+        # parent to write to, even before core checks the parent's type.
+        return []
     if (
         option.get("type") == "list"
         and option.get("elements") == "dict"
         and options is not None
     ):
-        return _dictionaries(value, options, keep_text=keep_text)
-    return value, False
+        if not isinstance(value, list):
+            # Likewise, an empty map passes collection but fails list conversion.
+            return {}
+        return [
+            _walk(item, options, root=False) if isinstance(item, dict) else CONCEALED
+            for item in value
+        ]
+    return value
 
 
 def _walk(
     params: dict[str, Any], spec: dict[str, Any], *, root: bool
-) -> tuple[dict[str, Any], bool]:
-    # Core compares a parent in required_if before converting its children.
-    # Keep untouched nested text until then. Track replacements explicitly
-    # since a supplied value can equal the marker.
+) -> dict[str, Any]:
     aliases = {
         alias: option
         for option in spec.values()
         for alias in option.get("aliases") or ()
     }
     result = {}
-    replaced = False
     for name, value in params.items():
         if root and name.startswith(_PREFIX) and name[len(_PREFIX) :] in PASS_VARS:
             result[name] = value
             continue
         option = spec.get(name, aliases.get(name))
-        if option is None:
-            result[name] = CONCEALED
-            replaced = True
-        else:
-            result[name], changed = _known(value, option, keep_text=not root)
-            replaced |= changed
-    return result, replaced
+        result[name] = CONCEALED if option is None else _known(value, option)
+    return result
 
 
 def conceal_arguments(
     params: dict[str, Any], argument_spec: dict[str, Any]
 ) -> dict[str, Any]:
-    """Return a fresh argument mapping with refused positions concealed.
+    """Conceal unknown values and malformed containers in a fresh mapping.
 
     Call once on the decoded JSON arguments inside the product's loader,
     before validation, secret registration, invocation logging or results.
@@ -181,21 +87,18 @@ def conceal_arguments(
     precedence over aliases. All supplied names stay visible, so keep secrets
     out of keys. Unknown values become ``CONCEALED`` without inspecting them.
 
-    Check dictionary shapes with core. Keep valid open maps and their text
-    opaque. Walk dictionaries and lists of dictionaries with suboptions
-    (even empty ones), parsing text with core. Replace malformed containers
-    or individual bad list items, keeping siblings in order. Before accepting
-    split list text, probe the whole string as a dictionary, following declared
-    subcontainers by canonical name. A malformed dictionary with a child
-    fallback becomes an empty list so core refuses it without trying to
-    assign the fallback. The error can name the replacement type.
+    Walk native dictionaries and lists of dictionaries with suboptions,
+    even empty schemas. Never parse text. Replace a malformed dictionary
+    with an empty list and a malformed list with an empty dictionary so
+    core can collect secrets before refusing the shape. Replace bad list
+    items with CONCEALED in place, keeping valid siblings in order. Core
+    may drop these items and report the replacement type.
 
-    Keep untouched nested text for parent comparisons such as ``required_if``.
-    Comparisons that include a concealed position see the replacement.
-    Preserve declared nulls and all other known input, including raw values, choice
-    errors and lists without suboptions. Core still applies defaults and
-    validates the arguments. Decide refusals by name, shape or a private
-    failure flag, never by comparing a value to the replacement string.
+    Leave open dictionaries and their text opaque. Preserve declared nulls
+    and all other known input, including raw values, public choice errors
+    and lists without suboptions. Core still applies defaults and validates
+    the arguments. Decide refusals by name, shape or a private failure flag,
+    never by comparing a value to the replacement string.
 
     In the product loader, decode secret-bearing open map text before core
     validates it. Otherwise core registers the whole string for ``no_log``
@@ -215,5 +118,4 @@ def conceal_arguments(
         raise TypeError("params must be a dictionary")
     if not isinstance(argument_spec, dict):
         raise TypeError("argument_spec must be a dictionary")
-    result, _replaced = _walk(params, argument_spec, root=True)
-    return result
+    return _walk(params, argument_spec, root=True)
