@@ -46,7 +46,9 @@ class _RefusedArguments(dict[str, Any]):
         self.message = f"Invalid shape for '{'.'.join(path)}'. Supply {expected}."
 
 
-def _known(value: Any, option: dict[str, Any], path: tuple[str, ...]) -> Any:
+def _known(
+    value: Any, option: dict[str, Any], path: tuple[str, ...], *, private: bool
+) -> Any:
     options = option.get("options")
     if options is None:
         # Only the product knows the keys and encoding of an open map.
@@ -55,6 +57,9 @@ def _known(value: Any, option: dict[str, Any], path: tuple[str, ...]) -> Any:
             and value is not None
             and not isinstance(value, (dict, str))
         ):
+            # A substitute would lose masking for matches in sibling errors.
+            if private:
+                return _RefusedArguments(path, "a dictionary")
             return CONCEALED
         return value
     # Core skips type validation for an optional null without a default.
@@ -63,7 +68,7 @@ def _known(value: Any, option: dict[str, Any], path: tuple[str, ...]) -> Any:
     if option.get("type") == "dict":
         if not isinstance(value, dict):
             return _RefusedArguments(path, "a dictionary")
-        return _walk(value, options, path)
+        return _walk(value, options, path, private=private)
     if option.get("type") == "list" and option.get("elements") == "dict":
         if not isinstance(value, list):
             return _RefusedArguments(path, "a list of dictionaries")
@@ -71,7 +76,7 @@ def _known(value: Any, option: dict[str, Any], path: tuple[str, ...]) -> Any:
         for item in value:
             if not isinstance(item, dict):
                 return _RefusedArguments(path, "a list of dictionaries")
-            record = _walk(item, options, path)
+            record = _walk(item, options, path, private=private)
             if isinstance(record, _RefusedArguments):
                 return record
             records.append(record)
@@ -90,7 +95,11 @@ def _canonical_names(spec: dict[str, Any]) -> dict[str, str]:
 
 
 def _walk(
-    params: dict[str, Any], spec: dict[str, Any], path: tuple[str, ...]
+    params: dict[str, Any],
+    spec: dict[str, Any],
+    path: tuple[str, ...],
+    *,
+    private: bool = False,
 ) -> dict[str, Any]:
     names = _canonical_names(spec)
     result = {}
@@ -102,7 +111,13 @@ def _walk(
         if canonical is None:
             result[name] = CONCEALED
             continue
-        walked = _known(value, spec[canonical], (*path, canonical))
+        option = spec[canonical]
+        walked = _known(
+            value,
+            option,
+            (*path, canonical),
+            private=private or option.get("no_log", False),
+        )
         if isinstance(walked, _RefusedArguments):
             return walked
         result[name] = walked
@@ -131,8 +146,9 @@ def conceal_arguments(
     Copying it loses the private refusal.
 
     Leave open dictionaries and their text opaque, even malformed text.
-    At open dictionary positions replace other non-null types with
-    ``CONCEALED``. Preserve all other known input, including raw values,
+    Refuse other non-null types at an open dictionary if it or a parent
+    has ``no_log``. Otherwise replace them with ``CONCEALED``.
+    Preserve all other known input, including raw values,
     public choice errors and lists without suboptions. With valid shapes,
     core applies defaults and validates the arguments. Decide refusals by
     name, shape or a private failure flag, never by marker equality.

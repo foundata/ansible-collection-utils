@@ -37,6 +37,13 @@ except ModuleNotFoundError:
     secrets = None
 
 
+@pytest.fixture(autouse=True)
+def isolate_secret_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A short value registered by plain core can mask unrelated later probes.
+    if secrets is not None:
+        monkeypatch.setattr(secrets, "_secret_masker", type(secrets._secret_masker)())
+
+
 def specification() -> dict[str, Any]:
     return {
         "public": {"type": "str", "aliases": ["title"]},
@@ -931,24 +938,67 @@ def test_open_dictionary_text_is_opaque_even_when_malformed(value: str) -> None:
     assert conceal_arguments(params, specification()) == params
 
 
-@pytest.mark.parametrize("value", [7, False])
-def test_bad_open_secret_map_is_replaced_before_registration(
+@pytest.mark.parametrize("value", [7, 0, False, 1.5, []])
+def test_bad_open_secret_map_is_refused_before_registration(
     run_module: RunModule, value: Any
 ) -> None:
-    run = run_module(private=value)
-    assert run.result["failed"] and "private" in run.result["msg"]
-    assert run.args["private"] == CONCEALED
-    run.check_privacy(concealed_secret=True)
+    wrapped = run_module(private=value)
+    wrapped.check_shape_failure("private", "a dictionary")
+    plain = run_module(module_type=basic.AnsibleModule, private=value)
+    assert plain.result["failed"] and "private" in plain.result["msg"]
 
 
-def test_bad_secret_map_cannot_register_a_refused_subtree(
+@pytest.mark.parametrize("inject", [False, True])
+@pytest.mark.parametrize("inherited", [False, True])
+def test_private_open_map_failure_precedes_a_quoted_sibling_error(
     run_module: RunModule,
+    recwarn: pytest.WarningsRecorder,
+    inject: bool,
+    inherited: bool,
 ) -> None:
-    value = marker()
-    run = run_module(private=[value])
-    assert run.result["failed"] and "private" in run.result["msg"]
-    assert run.args["private"] == CONCEALED
-    run.check_privacy(value, concealed_secret=True)
+    secret, value = marker(), marker()
+    converted = []
+
+    def convert(text: str) -> str:
+        converted.append(text)
+        return text
+
+    options = {
+        "metadata": {"type": "dict", "aliases": ["meta"], "no_log": not inherited}
+    }
+    supplied: dict[str, Any] = {"meta": [value]}
+    if inherited:
+        options = {
+            "rows": {
+                "type": "list",
+                "elements": "dict",
+                "no_log": True,
+                "options": options,
+            }
+        }
+        supplied = {"rows": [supplied]}
+    spec = {
+        "port": {"type": "int"},
+        "public": {"type": convert},
+        "key": {"type": "str", "no_log": True},
+        **options,
+    }
+    public = f"row-{value}-name"
+    params = {"port": value, "public": public, "key": secret, **supplied}
+    wrapped = run_module(spec=spec, inject=inject, **params)
+    wrapped.check_shape_failure(
+        "rows.metadata" if inherited else "metadata", "a dictionary"
+    )
+    wrapped.check_privacy(value, secret)
+    assert not converted and not recwarn
+
+    plain = run_module(
+        module_type=basic.AnsibleModule, spec=spec, inject=inject, **params
+    )
+    assert plain.result["failed"] and "port" in plain.result["msg"]
+    assert converted == [public]
+    plain.check_privacy(accepted=(value, secret))
+    assert not recwarn
 
 
 @pytest.mark.parametrize("tracebacks", [False, True])
@@ -1019,15 +1069,20 @@ def test_bad_parents_stay_private_alongside_other_errors(
     run_module: RunModule, unrelated: bool
 ) -> None:
     free, closed, outer, unknown, accepted = (marker() for _index in range(5))
-    run = run_module(
-        free=[free],
-        settings="label=" + closed + " malformed",
-        items={"unknown": outer},
-        secrets={"token": accepted},
-        **({"extra": unknown, "state": "typo"} if unrelated else {}),
-    )
-    run.check_shape_failure("settings", "a dictionary")
-    run.check_privacy(free, closed, outer, unknown, accepted)
+    settings = "label=" + closed + " malformed"
+    items = {"unknown": outer}
+    for supplied, path, shape in (
+        ({"config": settings, "items": items}, "settings", "a dictionary"),
+        ({"items": items, "config": settings}, "items", "a list of dictionaries"),
+    ):
+        run = run_module(
+            free=[free],
+            **supplied,
+            secrets={"token": accepted},
+            **({"extra": unknown, "state": "typo"} if unrelated else {}),
+        )
+        run.check_shape_failure(path, shape)
+        run.check_privacy(free, closed, outer, unknown, accepted)
 
 
 def test_core_quotes_a_public_choice_typo_alongside_an_unknown_option(
