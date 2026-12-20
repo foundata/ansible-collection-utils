@@ -89,12 +89,17 @@ code supplies, such as the user agent, body limit, method or header name, raise
 
 ### `arguments`<a id="arguments"></a>
 
-Use `conceal_arguments(params, argument_spec)` to keep unknown values and
-malformed containers out of the invocation that ansible-core can log or return
-on failure. For example, a password under an unknown `settings.password` key
-becomes `CONCEALED` (`VALUE_SPECIFIED_IN_NO_LOG_PARAMETER`). Core can still name
-the key. The helper leaves equal public text elsewhere intact. A public choice
-error can still show the supplied value.
+Use `conceal_arguments(params, argument_spec)` and
+`register_argument_secrets(module)` together to keep unknown values and
+malformed containers out of the invocation. For example, a password under an
+unknown `settings.password` key becomes `CONCEALED`
+(`VALUE_SPECIFIED_IN_NO_LOG_PARAMETER`). Core can still name the key.
+
+For native arguments, the helpers show no value in results, invocations or logs
+that plain ansible-core would hide, except that a public value equal to a
+concealed unknown value can remain visible because the helpers never register
+unknown values as secrets. A public choice error can still show the supplied
+value.
 
 Use both helpers in the product's local `AnsibleModule` subclass, as in the
 [product module example](#usage). In `_load_params`, follow this order.
@@ -102,11 +107,13 @@ Use both helpers in the product's local `AnsibleModule` subclass, as in the
 1. Call `super()._load_params()` and remove only the private inputs supplied by
    the module's own action.
 2. Assign `self.params = conceal_arguments(self.params, self.argument_spec)`
-   once.
-3. Finish product-specific preparation, including decoding secret-bearing open
-   maps and guarding integer options against non-finite numbers.
-4. Call `register_argument_secrets(self)` before returning to core for
-   validation and invocation logging.
+   once. Keep that mapping until the last step. Copying or replacing it loses a
+   pending refusal.
+3. Prepare the supplied options in place. Decode secret-bearing open maps and
+   guard numeric conversions as described below.
+4. Always call `register_argument_secrets(self)`, even for empty parameters. It
+   reports a pending shape error immediately. Otherwise it registers supplied
+   secrets before core validates and logs the invocation.
 
 If a local refusal needs an initialized module, record the failure privately and
 report it after construction, before starting work.
@@ -122,15 +129,16 @@ protocols are outside the contract.
   over aliases. The helper preserves the supplied spelling and replaces an
   unknown value in full, even a short string, null or an entire subtree. Names
   remain visible. Never put secrets in keys.
-- Where a dictionary or list of dictionaries declares suboptions, even
-  `options={}`, supply native mappings and lists. The helper walks them in order
-  at every depth. It replaces text without parsing it so core refuses the task,
-  even for valid JSON or a dictionary supplied as text inside a list.
-- The helper replaces a malformed dictionary with an empty list and a malformed
-  list with an empty dictionary. Both let core collect secrets and still fail
-  type validation. The empty list also keeps core from assigning a child
-  fallback to a malformed dictionary. A bad list item becomes `CONCEALED` in its
-  own position. Core may drop it and report the replacement type.
+- A dictionary or list of dictionaries with suboptions, even `options={}`, is
+  closed. Supply native dictionaries and lists at every depth. The walk stops at
+  the first wrong shape, including text (even valid JSON) or a single bad list
+  item. An optional null passes through where core skips its type check. A null
+  list item always fails.
+- A shape error leaves an empty mapping with a private refusal. The loader
+  returns a failed result naming only the declared option path and expected
+  shape, with no exception text and no arguments in the invocation. For example,
+  `Invalid shape for 'settings.items'. Supply a list of dictionaries.` Core
+  never converts other options or runs defaults or fallbacks on this path.
 - A dictionary without suboptions is open. The helper keeps its keys, values and
   any map text opaque, even malformed text. A non-null value of any other type
   becomes `CONCEALED`. Declared nulls, false, zero, empty values and omissions
@@ -138,12 +146,13 @@ protocols are outside the contract.
   through. Core handles defaults, required options, types, choices and
   dependencies.
 
-For native input, the helpers preserve core's acceptance and refusal decisions
-with two limits. Supplying an option together with its alias can change which
-value core validates. Rules such as `required_if` that compare a whole container
-see the walked value, including any replacements or product conversions. Either
-case can change whether the task runs. Use one spelling per option, compare
-scalar suboptions and read canonical names after validation.
+With valid container shapes, the helpers preserve core's acceptance and refusal
+decisions for native input with two limits. Supplying an option together with
+its alias can change which value core validates. Rules such as `required_if`
+that compare a whole container see the walked value, including any replacements
+or product conversions. Either case can change whether the task runs. Use one
+spelling per option, compare scalar suboptions and read canonical names after
+validation.
 
 The returned root and every walked dictionary and list are new. Neither input
 changes. Copy untouched values such as open maps before editing them in place.
@@ -156,13 +165,21 @@ the controller tells core to ignore unknown options, the module must still
 reject any names its own rules forbid.
 
 Keep `no_log=True` on declared secrets, including nested leaves and
-secret-bearing open maps. A bad list item can interrupt core's collection of
-secrets and expose an unrelated password in a failed invocation.
-`register_argument_secrets(module)` independently adds supplied secrets to
-`module.no_log_values` and to core's secret registry where available. It follows
-aliases and private parents, skips unknown names and collects nonempty strings
-and numbers as text, excluding keys, booleans and nulls. Core handles defaults
-and fallbacks.
+secret-bearing open maps. On the validation path,
+`register_argument_secrets(module)` adds the supplied values of declared
+`no_log` options to `module.no_log_values` and to core's secret registry where
+available. It follows aliases and private parents, skips unknown names and
+collects nonempty strings and numbers as text, excluding keys, booleans and
+nulls.
+
+Registration covers the values present at that call. A converted number can lose
+leading zeros, and a quoted or escaped string can appear differently in an
+invocation log. Refuse unexpected types without showing the input. If conversion
+is necessary, register both original and converted forms or omit private fields
+from output and log copies. Mark generated secret leaves explicitly and protect
+their defaults and fallback values separately. A private parent alone can miss a
+later child, and core can skip a generated zero. Never run a fallback twice to
+collect its value.
 
 Decode secret-bearing open map text in the loader, including under aliases,
 before registration. Conceal malformed input and preserve its refusal. Given
@@ -170,9 +187,15 @@ before registration. Conceal malformed input and preserve its refusal. Given
 after conversion. Given a dictionary, a successful scan registers its nonempty
 strings and numbers individually.
 
-Non-finite numbers are outside the helpers' scope. Conceal them, including text
-forms such as `-inf`, before core converts integer options. On some core
-versions, converting infinity raises `OverflowError`.
+The loader reports a failed result for a malformed closed container. Within the
+limits above, it also preserves ordinary failures wherever plain core returns a
+failed result. Scalar conversions that raise in core itself remain a product
+responsibility. Converting infinity to an integer or a large integer to a float
+can raise `OverflowError`. A finite number such as `1e4300` can exceed Python's
+active integer digit limit and raise `ValueError` during logging or result
+encoding. Guard against non-finite numbers (including text such as `-inf`) and
+these range errors in the product loader, including nested options and list
+elements.
 
 Set `no_log=False` on public options with sensitive-looking names. The product
 still checks open data and misplaced secrets in known public fields. The helpers
@@ -624,11 +647,13 @@ with the product collection.
 A product collection wraps the transport once: it sets authentication and
 content headers, translates the HTTP status into its own codes and decodes the
 body. The module tracks write attempts and calls that wrapper, never
-`HttpClient` directly. In this example only `name` and `enabled` are documented
-public item fields; all other response fields stay internal.
+`HttpClient` directly. The example assumes a string `api_key` and exposes only
+the documented public item fields `name` and `enabled`.
 
 ```python
 import json
+import sys
+from decimal import Decimal, InvalidOperation
 from urllib.parse import quote
 
 from ansible.module_utils.basic import AnsibleModule
@@ -640,6 +665,7 @@ from ansible_collections.foundata.utils.plugins.module_utils import (
     http_client as http_util,
 )
 from ansible_collections.foundata.utils.plugins.module_utils.arguments import (
+    CONCEALED,
     conceal_arguments,
     register_argument_secrets,
 )
@@ -683,6 +709,18 @@ class ArgumentModule(AnsibleModule):
     def _load_params(self) -> None:
         super()._load_params()
         self.params = conceal_arguments(self.params, self.argument_spec)
+        limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
+        for name in ("timeout", "deadline"):
+            value = self.params.get(name)
+            if not isinstance(value, (str, int, float)):
+                continue
+            try:
+                number = Decimal(value)
+            except InvalidOperation:
+                continue  # Core reports invalid decimal syntax.
+            if not number.is_finite() or (number and 0 < limit <= number.adjusted()):
+                # The marker fails integer validation without quoting the input.
+                self.params[name] = CONCEALED
         register_argument_secrets(self)
 
 
@@ -829,13 +867,16 @@ except ApiError as error:
     )
 ```
 
-The helper supplies these allowlisted failure fields. Ansible may add invocation
-metadata and a message-free call stack; from ansible-core 2.22 on, the raw
-module result may also carry declared `no_log` values in a private field for the
-controller. Neither the handled exception text nor raw product responses are
-published by `fail_from`. The schema explicitly permits the selected product
-message only after `redact` processes it. For a refusal whose message is
-`Name is already in use`, the result is:
+Treat the raw module result as sensitive. Ansible may add invocation metadata
+and a message-free call stack. With controller masking (available in
+ansible-core 2.22), declared `no_log` values can travel in the private
+`_ansible_new_secrets` field and in clear text in a forced raw invocation, even
+with both helpers. Check operator output separately after controller masking.
+
+`fail_from` keeps handled exception text and raw product responses out of the
+public result. The schema allows the selected product message only after
+`redact` processes it. A refusal with the message `Name is already in use`
+produces the following result.
 
 ```json
 {
