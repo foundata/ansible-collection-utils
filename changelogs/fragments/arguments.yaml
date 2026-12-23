@@ -10,5 +10,8 @@ minor_changes:
     dictionaries marked ``no_log`` directly or through a parent. Supply native
     containers and use one spelling per option. Decode secret-bearing open
     maps before registration. Supplied ``no_log`` values include unknown
-    leaves under private parents, so core can mask matches in public text.
-    Protect converted and generated forms separately.
+    leaves under private parents, so core can mask matches in ordinary
+    result fields, invocations and logs. Before ansible-core 2.22, an
+    unknown value that overlaps a declared secret stays unregistered, so
+    that it cannot uncover a part of the secret. Keep parameter values out of
+    warnings. Protect converted and generated forms separately.

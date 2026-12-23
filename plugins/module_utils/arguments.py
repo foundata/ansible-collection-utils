@@ -5,7 +5,9 @@
 Ansible can include the invocation in a validation failure or log it before
 the module can reject an option itself. Keep unknown names for diagnostics
 and replace their values. Under a no_log parent, retain their secret leaves
-for registration so core still masks matches in other fields.
+for registration so core can mask matches in ordinary result fields,
+invocations and logs. Keep parameter values out of warnings because older
+cores can leave structured warning text unmasked.
 
 Refuse malformed dictionaries and lists of dictionaries with suboptions
 (even an empty schema) and wrong native types at private open dictionaries.
@@ -246,6 +248,16 @@ def _declared_secrets(
                 yield from _declared_secrets(item, children, private=protected)
 
 
+def _can_split(value: str, secret: str) -> bool:
+    """Tell whether masking value first can leave a part of secret visible."""
+    if value == secret:
+        return False
+    return value in secret or any(
+        secret.endswith(value[:size]) or secret.startswith(value[-size:])
+        for size in range(1, min(len(value), len(secret)))
+    )
+
+
 def register_argument_secrets(module: AnsibleModule) -> None:
     """End a refused invocation or register supplied no_log values.
 
@@ -263,8 +275,12 @@ def register_argument_secrets(module: AnsibleModule) -> None:
     Add the collected strings to the module's ``no_log_values`` and pass
     them to core's secret registry where available. The 2.22.1 registry
     strips surrounding spaces, tabs, carriage returns and newlines and
-    drops strings that are then empty.
-    Leave parameter values and the spec unchanged.
+    drops strings that are then empty. Older cores replace one string
+    after the other, so an unknown value that is a part of a declared
+    secret, or starts or ends with the other end of one, could leave the
+    rest of that secret visible. There, do not register such a value: it
+    stays ``CONCEALED`` at its own position, but core does not mask it in
+    other fields. Leave parameter values and the spec unchanged.
     """
     if isinstance(module.params, _RefusedArguments):
         # With traceback capture enabled, exception=None adds the call stack.
@@ -273,8 +289,15 @@ def register_argument_secrets(module: AnsibleModule) -> None:
         )
     values = set(_declared_secrets(module.params, module.argument_spec))
     if isinstance(module.params, _ArgumentsWithSecrets):
-        values.update(module.params.concealed)
+        unknown = set(module.params.concealed)
         module.params.concealed.clear()
+        if _secrets is None:
+            unknown = {
+                value
+                for value in unknown
+                if not any(_can_split(value, secret) for secret in values)
+            }
+        values |= unknown
     module.no_log_values.update(values)
     if _secrets is not None:
         _secrets.register_secrets(values)

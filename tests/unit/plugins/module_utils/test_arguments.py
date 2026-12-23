@@ -197,6 +197,7 @@ class Run:
     stderr: str
     log: str
     operated: bool
+    validated: dict[str, Any] | None
 
     @property
     def args(self) -> dict[str, Any]:
@@ -250,12 +251,12 @@ RunModule = Callable[..., Run]
 def run_module(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> RunModule:
-    sent: list[str] = []
+    sent: list[Any] = []
     if hasattr(basic, "_logging"):
         monkeypatch.setattr(
             basic._logging,
             "log_to_system",
-            lambda msg, **kwargs: sent.append(json.dumps([msg, kwargs])),
+            lambda msg, **kwargs: sent.append([msg, kwargs]),
         )
     else:
         monkeypatch.setattr(basic, "has_journal", False)
@@ -291,6 +292,7 @@ def run_module(
         if hasattr(basic, "_ANSIBLE_PROFILE"):
             monkeypatch.setattr(basic, "_ANSIBLE_PROFILE", "legacy")
         operated = False
+        validated = None
         with pytest.raises(SystemExit) as exit_info:
             if entry_point is not None:
                 entry_point()
@@ -299,6 +301,7 @@ def run_module(
                 argument_spec=specification() if spec is None else spec,
                 supports_check_mode=True,
             )
+            validated = module.params
             if "extra" in (module.params.get("settings") or {}):
                 module.fail_json(
                     msg="Unknown setting. Remove settings.extra.",
@@ -322,7 +325,9 @@ def run_module(
             inject or "inject_invocation" not in PASS_VARS
         )
         assert not result.get("failed") or not operated
-        return Run(result, output.out, output.err, json.dumps(sent), operated)
+        return Run(
+            result, output.out, output.err, json.dumps(sent), operated, validated
+        )
 
     return run
 
@@ -757,7 +762,10 @@ def test_probe_checks_fixed_field_before_registration(
 def test_registration_includes_unknown_leaves_only_below_private_parents(
     private_parent: bool,
 ) -> None:
-    previous, leaf, open_value, unknown = (marker() for _index in range(4))
+    previous, unknown = marker(), marker()
+    # No unknown value below may overlap a declared one: older cores would
+    # not get it.
+    leaf, open_value = (f"{marker().replace('0', 'g')}#" for _index in range(2))
     public = "synthetic-public"
     spec = specification()
     spec["items"].update(aliases=["records"], no_log=private_parent)
@@ -771,7 +779,7 @@ def test_registration_includes_unknown_leaves_only_below_private_parents(
     params = conceal_arguments(
         {
             "records": [{"ref": leaf, "child": {"extra": subtree}}],
-            "private": {"field": [open_value, 654321987, None, False, ""]},
+            "private": {"field": [open_value, -654321987, None, False, ""]},
             "extra": public,
             "public": public,
         },
@@ -787,7 +795,7 @@ def test_registration_includes_unknown_leaves_only_below_private_parents(
         no_log_values={previous},
     )
     register_argument_secrets(module)
-    expected = {previous, leaf, open_value, "654321987"}
+    expected = {previous, leaf, open_value, "-654321987"}
     if private_parent:
         expected.update({unknown, "X", "Q7", "R8?", "0", "3.5"})
     assert module.no_log_values == expected
@@ -948,6 +956,22 @@ def test_open_dictionary_text_is_opaque_even_when_malformed(value: str) -> None:
     assert conceal_arguments(params, specification()) == params
 
 
+@pytest.mark.parametrize("module_type", [basic.AnsibleModule, ArgumentModule])
+def test_optional_open_alias_inherits_privacy_and_accepts_null(
+    run_module: RunModule, module_type: type[basic.AnsibleModule]
+) -> None:
+    spec = specification()
+    spec["parent"] = {
+        "type": "dict",
+        "no_log": True,
+        "options": {"metadata": {"type": "dict", "aliases": ["meta"], "no_log": False}},
+    }
+    run = run_module(module_type=module_type, spec=spec, parent={"meta": None})
+    assert run.operated and run.validated is not None
+    assert run.validated["parent"]["metadata"] is None
+    assert run.args["parent"]["metadata"] is None
+
+
 @pytest.mark.parametrize("value", [7, 0, False, 1.5, []])
 def test_bad_open_secret_map_is_refused_before_registration(
     run_module: RunModule, value: Any
@@ -1101,6 +1125,146 @@ def test_private_unknown_masks_matches_in_public_output_like_core(
                 assert "secrets.extra" in run.result["msg"]
 
 
+@pytest.mark.parametrize("case", ["ignored", "choice"])
+@pytest.mark.parametrize(
+    "unknown,public,older,newer",
+    [
+        ("blue", "a blue sky here", "a ******** here", "a $REDACTED$ here"),
+        ("lue sk", "a blue sky here", "a ******** here", "a $REDACTED$ here"),
+        ("sky gold", "a blue sky gold", "a ******** gold", "a $REDACTED$"),
+        ("gold blue", "a gold blue sky", "a gold ********", "a $REDACTED$"),
+        ("blue", "a blue hat", "a blue hat", "a $REDACTED$ hat"),
+    ],
+)
+def test_private_unknown_cannot_split_a_declared_secret(
+    run_module: RunModule,
+    unknown: str,
+    public: str,
+    older: str,
+    newer: str,
+    case: str,
+) -> None:
+    # Older cores replace one string after the other. Had they the unknown
+    # value as well, the order could leave a part of "blue sky" visible.
+    spec = specification()
+    if case == "choice":
+        spec["public"]["choices"] = ["valid"]
+    early: set[str] = set()
+
+    class ObservedModule(ArgumentModule):
+        def _load_params(self) -> None:
+            super()._load_params()
+            early.update(self.no_log_values)
+
+    run = run_module(
+        module_type=ObservedModule,
+        spec=spec,
+        public=public,
+        secrets={"token": "blue sky", "extra": ["garden", unknown]},
+        _ansible_ignore_unknown_opts=case == "ignored",
+    )
+    expected = older if secrets is None else newer
+    assert early == {"blue sky", "garden"} | (set() if secrets is None else {unknown})
+    if case == "choice":
+        assert masked(run.result["msg"]) == (
+            f"value of public must be one of: valid, got: {expected}"
+        )
+        return
+    assert run.operated and run.validated is not None
+    assert run.validated["public"] == public
+    assert run.validated["secrets"]["extra"] == CONCEALED
+    assert masked(run.result["public"]) == masked(run.args["public"]) == expected
+    assert f"public={expected}" in run.log
+
+
+def test_private_unknown_around_a_declared_secret_is_registered(
+    run_module: RunModule,
+) -> None:
+    run = run_module(
+        public="a big blue sky today",
+        secrets={"token": "blue sky", "extra": "big blue sky"},
+        _ansible_ignore_unknown_opts=True,
+    )
+    assert run.operated
+    # The floor masks in set order, so "big" can stay visible there.
+    for text in (masked(run.result["public"]), masked(run.args["public"]), run.log):
+        assert "blue" not in text and "sky" not in text
+
+
+@pytest.mark.parametrize("module_type", [basic.AnsibleModule, ArgumentModule])
+def test_structured_warning_can_retain_a_masked_public_match(
+    run_module: RunModule, module_type: type[basic.AnsibleModule]
+) -> None:
+    # An ignored password option triggers a real warning from core.
+    message = "Module did not set no_log for password"
+    run = run_module(
+        module_type=module_type,
+        public=message,
+        secrets={"extra": "did not set"},
+        password="unused",
+        _ansible_ignore_unknown_opts=True,
+    )
+    assert run.operated and not run.stderr
+    warning = run.result["warnings"][0]["event"]["msg"]
+    expected = message.replace(
+        "did not set", "********" if secrets is None else "$REDACTED$"
+    )
+    assert masked(run.result["public"]) == masked(run.args["public"]) == expected
+    assert f"public={expected}" in run.log
+    if secrets is None:
+        assert warning == message
+    else:
+        assert masked(warning) == expected
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize(
+    "public", ["maple-45", "prefix-maple-45-cedar-43-oak-83-suffix"]
+)
+def test_private_records_preserve_allowed_public_alias_and_mask_all_matches(
+    run_module: RunModule, wrapped: bool, public: str
+) -> None:
+    early: set[str] = set()
+
+    class ObservedModule(ArgumentModule):
+        def _load_params(self) -> None:
+            super()._load_params()
+            early.update(self.no_log_values)
+
+    spec = {
+        "public": {"type": "str", "aliases": ["title"], "choices": [public]},
+        "rows": {
+            "type": "list",
+            "elements": "dict",
+            "aliases": ["records"],
+            "no_log": True,
+            "options": {"part": {"type": "dict", "options": {}, "no_log": False}},
+        },
+    }
+    run = run_module(
+        module_type=ObservedModule if wrapped else basic.AnsibleModule,
+        spec=spec,
+        title=public,
+        records=[
+            {"left": "maple-45", "part": {"unknown": "cedar-43"}},
+            {"right": ["oak-83"]},
+        ],
+        _ansible_ignore_unknown_opts=True,
+    )
+    assert run.operated and run.validated is not None
+    assert run.validated["public"] == run.validated["title"] == public
+    if wrapped:
+        assert early == {"maple-45", "cedar-43", "oak-83"}
+    replacement = "********" if secrets is None else "$REDACTED$"
+    if public == "maple-45":
+        expected = CONCEALED if secrets is None else replacement
+    else:
+        expected = f"prefix-{replacement}-{replacement}-{replacement}-suffix"
+        assert f"public={expected}" in run.log
+    assert masked(run.result["public"]) == masked(run.args["public"]) == expected
+    assert masked(run.args["title"]) == expected
+
+
 @pytest.mark.parametrize("short", ["X", "Q7", "R8?", None])
 def test_public_unknown_leaves_equal_public_text_visible_and_unregistered(
     run_module: RunModule, short: str | None
@@ -1142,6 +1306,28 @@ def test_bad_parents_stay_private_alongside_other_errors(
         )
         run.check_shape_failure(path, shape)
         run.check_privacy(free, closed, outer, unknown, accepted)
+
+
+def test_first_private_open_or_closed_shape_error_precedes_fallbacks(
+    run_module: RunModule,
+) -> None:
+    generated = Mock(return_value="computed")
+    spec = {
+        "metadata": {"type": "dict", "no_log": True, "aliases": ["meta"]},
+        "settings": {"type": "dict", "options": {}, "aliases": ["config"]},
+        "public": {"type": "str", "fallback": (generated, [])},
+    }
+    for supplied, path in (
+        ({"meta": [], "config": True}, "metadata"),
+        ({"config": True, "meta": []}, "settings"),
+    ):
+        wrapped = run_module(spec=spec, **supplied)
+        wrapped.check_shape_failure(path, "a dictionary")
+        generated.assert_not_called()
+        plain = run_module(module_type=basic.AnsibleModule, spec=spec, **supplied)
+        assert plain.result["failed"]
+        generated.assert_called_once_with()
+        generated.reset_mock()
 
 
 def test_core_quotes_a_public_choice_typo_alongside_an_unknown_option(

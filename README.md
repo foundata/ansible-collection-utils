@@ -97,12 +97,25 @@ logs arguments. For example, a password under an unknown `settings.password` key
 becomes `CONCEALED` (`VALUE_SPECIFIED_IN_NO_LOG_PARAMETER`). Core can still name
 the key.
 
-For native arguments within the limits below, the helpers show no value in
-results, invocations or logs that plain ansible-core would hide. They register
-secret leaves under a `no_log` parent even at unknown names. Core masks
-registered text wherever it matches, including inside a longer public value. An
-unknown value at a public position stays unregistered. A public choice error can
-still show the supplied value.
+For native arguments within the limits below, the helpers preserve the masking
+that plain ansible-core applies to results, invocations and logs. They register
+secret leaves under a `no_log` parent even at unknown names. This lets core mask
+matches inside longer public values. An unknown value at a public position stays
+unregistered. A public choice error can still show the supplied value.
+
+On ansible-core 2.19 through 2.21, one case gets less masking. These versions
+replace one registered string after the other. An unknown value that overlaps a
+declared secret could therefore leave the rest of that secret visible, for
+example `blue` next to the password `blue sky`. The helper does not register
+such a value. It still becomes `CONCEALED` at its own position, but core does
+not mask it in other fields. Two overlapping unknown values are both registered
+and can leave a part of each other visible.
+
+Keep parameter values out of warnings. On ansible-core 2.19 through 2.21,
+structured warnings can retain text that core masks in ordinary result fields,
+choice errors, invocations and invocation logs. With controller masking in
+ansible-core 2.22, the raw result can still carry that text before the
+controller masks it for display.
 
 Use both helpers in the product's local `AnsibleModule` subclass, as in the
 [product module example](#usage). In `_load_params`, follow this order.
@@ -179,7 +192,8 @@ Keep `no_log=True` on declared secrets, including nested leaves and
 secret-bearing open maps. On the validation path,
 `register_argument_secrets(module)` follows aliases and collects nonempty
 strings and numbers as text from supplied `no_log` options, including unknown
-values concealed under private parents. It skips keys, booleans and nulls.
+values concealed under private parents, apart from the overlaps described above.
+It skips keys, booleans and nulls.
 
 The helper adds these strings to `module.no_log_values` and passes them to
 core's secret registry where available. The registry in ansible-core 2.22.1
