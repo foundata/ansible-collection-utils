@@ -428,6 +428,10 @@ What it guarantees:
   `deadline.MAX_SECONDS`. The body is read with `read1`, with a budget check
   before and after every read and a byte limit. Only the `identity` content
   encoding is requested and accepted; a compressed response is refused.
+- A socket wait that times out raises `TransportTimeout` with code
+  `deadline_exceeded` if the deadline is exhausted by then, and with code
+  `socket_timeout` if budget remains. Neither code tells whether the request was
+  sent.
 - More than one `Content-Length` field, or a single field containing a comma
   list, is a `transport/http_protocol` failure before reading, even when all
   values are equal. So is a declared `Content-Length` literal with more digits

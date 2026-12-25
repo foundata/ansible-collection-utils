@@ -489,6 +489,44 @@ def test_opening_failures_are_translated(
     assert SECRET not in str(excinfo.value) + repr(excinfo.value)
 
 
+@pytest.mark.parametrize("method", ["GET", "POST"])
+@pytest.mark.parametrize(
+    ("elapsed", "code"), [(0.5, "socket_timeout"), (1.0, "deadline_exceeded")]
+)
+@pytest.mark.parametrize(
+    "raised",
+    [
+        socket.timeout(),
+        TimeoutError(),
+        URLError(socket.timeout()),
+        URLError(TimeoutError()),
+    ],
+)
+def test_a_timed_out_wait_names_the_limit_that_ended_it(
+    monkeypatch: pytest.MonkeyPatch,
+    raised: BaseException,
+    elapsed: float,
+    code: str,
+    method: str,
+) -> None:
+    now = [0.0]
+    monkeypatch.setattr(
+        "ansible_collections.foundata.utils.plugins.module_utils.deadline.time.monotonic",
+        lambda: now[0],
+    )
+
+    def fake_open_url(url: str, **kwargs: Any) -> Any:
+        now[0] = elapsed
+        raise raised
+
+    monkeypatch.setattr(http_module, "open_url", fake_open_url)
+    client = HttpClient("https://host", user_agent=AGENT)
+    with pytest.raises(TransportTimeout) as excinfo:
+        client.request(method, "/", deadline=Deadline(1), headers=NO_HEADERS)
+    assert (excinfo.value.category, excinfo.value.code) == ("timeout", code)
+    assert excinfo.value.__cause__ is None and excinfo.value.__suppress_context__
+
+
 def test_opening_value_error_outside_response_parsing_propagates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -930,7 +968,7 @@ def test_stalled_header_times_out_by_the_shorter_deadline(
         TransportTimeout,
     )
     report("stalled header, timeout 30 s, deadline 0.5 s", elapsed)
-    assert error.code == "socket_timeout"
+    assert error.code == "deadline_exceeded"
     assert 0.4 <= elapsed < 5.0
 
 
@@ -991,9 +1029,9 @@ def test_stalled_body_overruns_by_at_most_the_socket_timeout(
         TransportTimeout,
     )
     report("stalled body, timeout 0.6 s, deadline 0.3 s", elapsed)
-    # The socket timeout at open time was min(0.6, 0.3), so the stall is
-    # noticed within the budget plus one read.
-    assert error.code in {"socket_timeout", "deadline_exceeded"}
+    # The socket timeout at open time was the remaining budget, so the stall is
+    # noticed within the budget plus one read, and the budget is spent by then.
+    assert error.code == "deadline_exceeded"
     assert elapsed < 5.0
 
 

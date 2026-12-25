@@ -111,10 +111,11 @@ class HttpClient:
     Requests stay within ``base_url``: the path is validated against it and
     credentials never enter a URL. Every request takes the operation's
     :class:`Deadline`; the socket timeout is the smaller of ``timeout`` and
-    the remaining budget. Responses are read with ``read1`` under a budget
-    check before and after each read and a byte limit, and are closed in
-    every case. Redirects are not followed, ``netrc`` is not read, and only
-    the ``identity`` content encoding is accepted.
+    the remaining budget, and the code of a timed-out wait names the limit
+    that ended it. Responses are read with ``read1`` under a budget check
+    before and after each read and a byte limit, and are closed in every
+    case. Redirects are not followed, ``netrc`` is not read, and only the
+    ``identity`` content encoding is accepted.
     """
 
     def __init__(
@@ -209,8 +210,11 @@ class HttpClient:
                 when the path leaves the endpoint, ``response`` when the body
                 is too large or encoded, and ``transport`` when the
                 connection, TLS validation, I/O or the HTTP protocol fails.
-            TransportTimeout: When the socket times out or the deadline is
-                exhausted before or after a read.
+            TransportTimeout: With code ``deadline_exceeded`` when the
+                deadline is exhausted before the request, before or after a
+                read, or by the time a socket wait times out. With code
+                ``socket_timeout`` when a socket wait times out while budget
+                remains. Neither code tells whether the request was sent.
             ValueError: When ``method`` or a header name is invalid or
                 reserved. These come from the product's code. Changing Python's
                 integer conversion limit while the module runs can also let a
@@ -271,11 +275,11 @@ class HttpClient:
                 body=data,
             )
         except _TIMEOUT_TYPES:
-            raise TransportTimeout(code="socket_timeout") from None
+            raise _wait_timeout(deadline) from None
         except URLError as error:
             reason = error.reason
             if isinstance(reason, _TIMEOUT_TYPES):
-                raise TransportTimeout(code="socket_timeout") from None
+                raise _wait_timeout(deadline) from None
             # From ansible-core 2.20 on, open_url hands an SSLContext to urllib,
             # so a certificate failure arrives here; 2.19 raises its own
             # SSLValidationError, caught below.
@@ -500,6 +504,17 @@ def _parse_base_url(base_url: str) -> tuple[str, str]:
         )
     base_path = parts.path.rstrip("/")
     return f"{parts.scheme}://{parts.netloc}{base_path}", base_path
+
+
+def _wait_timeout(deadline: Deadline) -> TransportTimeout:
+    """Return the failure of a timed-out socket wait, named by its limit."""
+    # The remaining budget caps the socket timeout, so the timeout alone does
+    # not tell which of the two limits ended the wait.
+    try:
+        deadline.remaining()
+    except TransportTimeout as exhausted:
+        return exhausted
+    return TransportTimeout(code="socket_timeout")
 
 
 def _is_length_overflow(error: ValueError) -> bool:

@@ -1,0 +1,10 @@
+---
+bugfixes:
+  - >-
+    http_client - ``HttpClient.request()`` now raises ``TransportTimeout`` with
+    code ``deadline_exceeded`` when a socket wait times out and the deadline is
+    exhausted by then. The code was ``socket_timeout`` before, even with no
+    budget left. ``socket_timeout`` now always means that one wait exceeded
+    ``timeout`` while budget remained. A product that matches
+    ``socket_timeout`` to detect an exhausted budget must match
+    ``deadline_exceeded`` instead. The category stays ``timeout``.
