@@ -4,6 +4,20 @@ foundata.utils Ansible collection Release Notes
 
 .. contents:: Topics
 
+v2.2.0
+======
+
+Minor Changes
+-------------
+
+- arguments - Call ``conceal_arguments`` once in the module loader and always call ``register_argument_secrets`` on the module with that same mapping, even when empty. Together they replace unknown values with ``CONCEALED`` and refuse wrong shapes before ansible-core validates or logs the invocation. This refusal covers dictionaries and lists of dictionaries with suboptions (even an empty schema) and wrong native types at open dictionaries marked ``no_log`` directly or through a parent. Supply native containers and use one spelling per option. Decode secret-bearing open maps before registration. Supplied ``no_log`` values include unknown leaves under private parents, so core can mask matches in ordinary result fields, invocations and logs. Before ansible-core 2.22, an unknown value that overlaps a declared secret stays unregistered, so that it cannot uncover a part of the secret. Keep parameter values out of warnings. Protect converted and generated forms separately.
+
+Bugfixes
+--------
+
+- http_client - ``HttpClient.request()`` now raises ``ApiError`` with category ``transport``, code ``http_protocol`` and no HTTP status when Python rejects a response's ``Content-Length`` for exceeding its integer conversion limit, provided the limit stays constant while the module runs. On Python 3.14.11 the same response previously raised an uncaught ``ValueError`` even after an accepted write. Reconcile the target state before retrying a possible write.
+- http_client - ``HttpClient.request()`` now raises ``TransportTimeout`` with code ``deadline_exceeded`` when a socket wait times out and the deadline is exhausted by then. The code was ``socket_timeout`` before, even with no budget left. ``socket_timeout`` now always means that one wait exceeded ``timeout`` while budget remained. A product that matches ``socket_timeout`` to detect an exhausted budget must match ``deadline_exceeded`` instead. The category stays ``timeout``.
+
 v2.1.1
 ======
 
