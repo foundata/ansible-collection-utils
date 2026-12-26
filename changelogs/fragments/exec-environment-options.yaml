@@ -1,0 +1,8 @@
+---
+minor_changes:
+  - >-
+    exec - ``exec_argument_spec()`` accepts the optional arguments
+    ``env_options`` and ``target_env_options``. A module that passes a fixed
+    set of variable names declares them as suboptions and marks only the
+    private ones with ``no_log``. Without the arguments both dictionaries
+    stay open and private, as before.
