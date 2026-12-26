@@ -618,9 +618,21 @@ consumers supply and test the product records before use.
 
 Documents `deadline` and the `exec` locator dictionary, matching the fresh
 `exec_argument_spec()`. Products narrow choices and suboptions and document
-their supported profiles. `env` and `target_env` are `no_log` maps, but
-secrets must still use stdin because prefixes can expose environment values
-as process arguments. Consumers validate merged documentation and specs.
+their supported profiles. Send secrets on stdin because command prefixes can
+expose environment values as process arguments.
+
+By default, `env` and `target_env` accept arbitrary names and mask all values.
+For a fixed set of names, pass Ansible suboptions in `env_options` for the host
+or `target_env_options` for the application. For example,
+`exec_argument_spec(env_options={"LANG": {"type": "str"}})` accepts only
+`LANG` in `env` and keeps `target_env` private. Mark individual private
+suboptions with `no_log=True`. Marking a whole map makes ansible-core 2.22
+mask even a locale such as `C` in every later message.
+
+Use the [argument helpers](#arguments) before validation so an unknown name
+fails without exposing its value in the invocation. Supply native dictionaries
+and ignore the nulls core adds for omitted variables. Document the accepted
+names as suboptions and validate the merged documentation against the spec.
 
 
 ### Shared error codes<a id="error-codes"></a>

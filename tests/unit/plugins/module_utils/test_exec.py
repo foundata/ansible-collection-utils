@@ -471,6 +471,16 @@ def test_argument_spec_is_deep_fresh() -> None:
         "custom",
     ]
     assert exec_argument_spec()["exec"]["options"]["env"]["no_log"] is True
+    assert exec_argument_spec()["exec"]["options"]["target_env"]["no_log"] is True
+
+
+def test_environment_suboptions_are_independent() -> None:
+    options = {"LANG": {"type": "str", "choices": ["C"]}}
+    spec = exec_argument_spec(env_options=options, target_env_options=options)
+    locator = spec["exec"]["options"]
+    locator["env"]["options"]["LANG"]["choices"].clear()
+    assert options["LANG"]["choices"] == ["C"]
+    assert locator["target_env"] == {"type": "dict", "options": options}
 
 
 @pytest.mark.parametrize(

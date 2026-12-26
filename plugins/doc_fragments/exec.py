@@ -61,8 +61,8 @@ options:
         default: "/"
       env:
         description:
-          - "Host environment additions allowed by the profile; inherited variables are validated too."
-          - "This map is concealed in invocation output. Send secrets on stdin, not through this option."
+          - "Host environment additions allowed by the profile. The profile also validates inherited variables."
+          - "Profiles with fixed variable names can leave public values visible in output. Send secrets on stdin."
         type: dict
       target_chdir:
         description: "Application working directory, where the profile supports it."
@@ -71,5 +71,6 @@ options:
         description:
           - "Application environment additions allowed by the profile."
           - "The profile also qualifies the environment inherited inside the container or wrapper."
+          - "Profiles with fixed variable names can leave public values visible in output. Send secrets on stdin."
         type: dict
 """

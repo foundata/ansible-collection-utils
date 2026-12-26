@@ -1,0 +1,7 @@
+---
+bugfixes:
+  - >-
+    exec - On ansible-core 2.22, modules that declare public environment
+    variables in ``exec.env`` or ``exec.target_env`` no longer mask ordinary
+    values such as the locale ``C`` or the path ``/`` in later play output.
+    Modules that accept arbitrary variable names still mask all values.

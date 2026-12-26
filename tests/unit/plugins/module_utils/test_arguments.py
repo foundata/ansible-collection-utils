@@ -26,6 +26,9 @@ from ansible_collections.foundata.utils.plugins.module_utils.arguments import (
     conceal_arguments,
     register_argument_secrets,
 )
+from ansible_collections.foundata.utils.plugins.module_utils.exec import (
+    exec_argument_spec,
+)
 from ansible_collections.foundata.utils.tests.integration.targets.arguments.library import (
     arguments_probe,
 )
@@ -926,6 +929,61 @@ def test_open_secret_map_keeps_core_conversion_and_registration(form: str) -> No
         assert result._no_log_values == {
             supplied if isinstance(supplied, str) else value
         }
+
+
+def test_exec_environment_masks_only_private_variables(run_module: RunModule) -> None:
+    private = marker()
+    public = "Check /run/user/1000 for LANG C and HOME / on port 8011"
+    host = {"XDG_RUNTIME_DIR": "/run/user/1000", "HOME": "/", "DEBUG": 1}
+    spec = exec_argument_spec(
+        env_options={
+            "XDG_RUNTIME_DIR": {"type": "str"},
+            "HOME": {"type": "str"},
+            "DEBUG": {"type": "int"},
+        },
+        target_env_options={
+            "LANG": {"type": "str"},
+            "PRIVATE": {"type": "str", "no_log": True},
+        },
+    )
+    run = run_module(
+        spec={**spec, "public": {"type": "str"}},
+        exec={
+            "kind": "package",
+            "user": "test",
+            "target_user": "test",
+            "env": host,
+            "target_env": {"LANG": "C", "PRIVATE": private},
+        },
+        public=public,
+    )
+    assert run.operated
+    assert run.validated is not None and run.validated["exec"]["env"] == host
+    assert run.validated["exec"]["target_env"] == {"LANG": "C", "PRIVATE": private}
+    assert masked(run.result["public"]) == masked(run.args["public"]) == public
+    assert public in run.log
+    assert masked("PLAY RECAP") == "PLAY RECAP"
+    run.check_privacy(accepted=private)
+
+
+@pytest.mark.parametrize("options", [{}, {"LANG": {"type": "str"}}])
+def test_closed_exec_env_refuses_unknown_value_and_keeps_target_private(
+    run_module: RunModule, options: dict[str, Any]
+) -> None:
+    refused, private = marker(), marker()
+    run = run_module(
+        spec=exec_argument_spec(env_options=options),
+        exec={
+            "kind": "package",
+            "user": "test",
+            "target_user": "test",
+            "env": {"UNKNOWN": refused},
+            "target_env": {"OTHER": private},
+        },
+    )
+    assert run.result["failed"] and "UNKNOWN" in run.result["msg"]
+    assert run.args["exec"]["env"]["UNKNOWN"] == CONCEALED
+    run.check_privacy(refused, accepted=private)
 
 
 @pytest.mark.parametrize("leaf", [False, True])

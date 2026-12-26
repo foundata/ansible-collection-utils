@@ -61,6 +61,7 @@ import selectors
 import signal
 import time
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from subprocess import Popen, TimeoutExpired
 from typing import Any, Protocol
@@ -595,8 +596,31 @@ def run_bounded(
     return result
 
 
-def exec_argument_spec() -> dict[str, Any]:
-    """Fresh mechanical options; each product narrows the supported profiles."""
+def _environment_spec(options: Mapping[str, dict[str, Any]] | None) -> dict[str, Any]:
+    if options is None:
+        return {"type": "dict", "no_log": True}
+    return {"type": "dict", "options": deepcopy(dict(options))}
+
+
+def exec_argument_spec(
+    *,
+    env_options: Mapping[str, dict[str, Any]] | None = None,
+    target_env_options: Mapping[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Return fresh locator options for the product's execution profiles.
+
+    Each environment defaults to an open, private dictionary. For fixed names,
+    supply core suboptions keyed by variable name and mark only private leaves
+    with ``no_log=True``. An empty mapping allows no names. Marking the whole
+    dictionary would mask even a public locale like ``C`` throughout the play.
+
+    Use the argument concealment helpers before core validation to keep refused
+    values out of the invocation. Ignore nulls core adds for omitted variables.
+
+    Args:
+        env_options: Suboptions for the execution host's environment.
+        target_env_options: Suboptions for the application's environment.
+    """
     return {
         "deadline": {"type": "int", "default": DEFAULT_DEADLINE_SECONDS},
         "exec": {
@@ -614,9 +638,9 @@ def exec_argument_spec() -> dict[str, Any]:
                 "executable": {"type": "path"},
                 "argv": {"type": "list", "elements": "str"},
                 "chdir": {"type": "path", "default": "/"},
-                "env": {"type": "dict", "no_log": True},
+                "env": _environment_spec(env_options),
                 "target_chdir": {"type": "path"},
-                "target_env": {"type": "dict", "no_log": True},
+                "target_env": _environment_spec(target_env_options),
             },
         },
     }
