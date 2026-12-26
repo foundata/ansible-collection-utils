@@ -4,6 +4,19 @@ foundata.utils Ansible collection Release Notes
 
 .. contents:: Topics
 
+v2.3.0
+======
+
+Minor Changes
+-------------
+
+- exec - ``exec_argument_spec()`` accepts the optional arguments ``env_options`` and ``target_env_options``. A module that passes a fixed set of variable names declares them as suboptions and marks only the private ones with ``no_log``. Without the arguments both dictionaries stay open and private, as before.
+
+Bugfixes
+--------
+
+- exec - On ansible-core 2.22, modules that declare public environment variables in ``exec.env`` or ``exec.target_env`` no longer mask ordinary values such as the locale ``C`` or the path ``/`` in later play output. Modules that accept arbitrary variable names still mask all values.
+
 v2.2.0
 ======
 
